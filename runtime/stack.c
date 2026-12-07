@@ -19,7 +19,14 @@ typedef struct {
     const char *start, *end, *name;
 } hornet_function;
 
-__attribute__((weak)) const hornet_function hornet_functions[] = {{NULL, NULL, NULL}};
+// (On Windows in a section of its own: MinGW's assembler addresses a weak symbol defined here by its
+// place in its section, which must be the start for the program's table to be found instead.)
+#ifdef _WIN32
+__attribute__((weak, section(".rdata$hornet_functions")))
+#else
+__attribute__((weak))
+#endif
+const hornet_function hornet_functions[] = {{NULL, NULL, NULL}};
 
 const char *hornet__function_at(const char *address) {
     // (Through a pointer whose target the compiler can't see: the table is as long as the
@@ -33,16 +40,26 @@ const char *hornet__function_at(const char *address) {
     return NULL;
 }
 
+// `more` after the `length` bytes of `text`, as far as leaves one of its `room` free: the new length.
+static size_t hornet_append(char *text, size_t room, size_t length, const char *more) {
+    while (*more != '\0' && length < room - 1) {
+        text[length++] = *more++;
+    }
+    return length;
+}
+
 size_t hornet__stack_overflow_rest(char *text, size_t room, const char *function) {
     size_t length = 0;
     if (function != NULL) {
-        static const char in[] = " in '";
-        memcpy(text, in, sizeof in - 1);
-        length = sizeof in - 1;
-        while (*function != '\0' && length < room - 2) {
-            text[length++] = *function++;
-        }
-        text[length++] = '\'';
+        length = hornet_append(text, room, length, " in '");
+        length = hornet_append(text, room, length, function);
+        length = hornet_append(text, room, length, "'");
+    }
+    const char *task = hornet__running_task_where();
+    if (task != NULL) {
+        length = hornet_append(text, room, length, " (in a task spawned at ");
+        length = hornet_append(text, room, length, task);
+        length = hornet_append(text, room, length, ")");
     }
     text[length++] = '\n';
     return length;

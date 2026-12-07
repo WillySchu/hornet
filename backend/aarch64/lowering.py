@@ -7,8 +7,8 @@ kept sign/zero-extended to 32 bits, as on x86-64.
 """
 
 from backend.aarch64.assembly import (
-    AddrOf, Call, Cond, FrameSlot, GlobalPage, Imm, Instr, LabelDef, LabelRef, Mem, Reg, Shift, SymMem, SymPage,
-    SymPageOffset, FP,
+    AddrOf, Call, Cond, FrameSlot, GlobalPage, GlobalPageOffset, Imm, Instr, LabelDef, LabelRef, Mem, Reg, Shift,
+    SymMem, SymPage, SymPageOffset, FP,
 )
 from backend.aarch64.calling_convention import (
     ARG_REGISTERS, MAX_REGISTER_ARGS, SCRATCH_A, SCRATCH_ADDRESS, SCRATCH_B, SCRATCH_RESULT)
@@ -17,8 +17,8 @@ from backend.errors import CodegenError
 from ir.cfg import uses
 from ir.panics import located
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRCopy, IRConst, IRJump, IRLabel, IRLoad, IRLocalAddress, IRMove,
-    IRReturn, IRSafepoint, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp, Temp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRCopy, IRConst, IRFunctionAddress, IRJump, IRLabel, IRLoad,
+    IRLocalAddress, IRMove, IRReturn, IRSafepoint, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp, Temp,
 )
 from ops import BinaryOp, UnaryOp
 from typesys import Type, is_wide_type, type_byte_width
@@ -309,6 +309,11 @@ class Selector:
         elif isinstance(instr, IRLocalAddress):
             d = self.dest(instr.dst).x
             self.out.append(AddrOf(d, FrameSlot(instr.slot)))
+            self.finish(instr.dst, d)
+        elif isinstance(instr, IRFunctionAddress):
+            d = self.dest(instr.dst).x
+            self.emit('adrp', d, GlobalPage(instr.label))
+            self.emit('add', d, d, GlobalPageOffset(instr.label))
             self.finish(instr.dst, d)
         elif isinstance(instr, IRStaticDataAddress):
             d = self.dest(instr.dst).x

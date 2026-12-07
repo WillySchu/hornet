@@ -26,7 +26,7 @@ from backend.aarch64.calling_convention import ALLOCATABLE_REGISTERS, CALLEE_SAV
 from backend.aarch64.emitter import Emitter
 from backend.aarch64.legalize import legalize, materialize
 from backend.aarch64.lowering import INVERSE, Selector
-from backend.common.frame import Frame
+from backend.common.frame import GUARD_PROBE_FROM, Frame
 from backend.common.jumps import drop_jumps_to_next, invert_branches
 from backend.common.regalloc import allocate_registers
 from ir.ir import IRCall, IRProgram
@@ -138,7 +138,14 @@ class CodeGenerator:
 
     def _prologue(self, total: int) -> list:
         out = [Instr('stp', (FP, LR, Mem(SP, -16, 'pre'))), Instr('mov', (FP, SP))]
-        if total:
+        if total >= GUARD_PROBE_FROM:
+            # A page at a time, each touched (see GUARD_PROBE_FROM), to where x16 (free here) says the frame ends.
+            probe, end = self.ir_program.ids.new_label("stack_probe"), Reg('x16')
+            out += materialize(end, total) + [
+                Instr('sub', (end, SP, end)), LabelDef(probe), Instr('sub', (SP, SP, Imm(4096))),
+                Instr('str', (Reg('xzr'), Mem(SP, 0))), Instr('cmp', (SP, end)), Instr('b.hi', (LabelRef(probe),)),
+                Instr('mov', (SP, end))]
+        elif total:
             if total <= 4095:
                 out.append(Instr('sub', (SP, SP, Imm(total))))
             else:

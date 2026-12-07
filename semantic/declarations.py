@@ -20,7 +20,7 @@ from scopes import BUILTIN_FUNCTION_NAMES, display_name as shown
 from semantic.constants import ConstEvaluator
 from semantic.errors import SemanticError
 from semantic.facts import Facts
-from semantic.type_resolution import TypeResolver, type_from_name
+from semantic.type_resolution import TypeResolver, refuse_held_scope_type, type_from_name
 from typesys import EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
 
 
@@ -333,6 +333,7 @@ class DeclarationResolver:
                 fields[f.name] = type_from_name(
                     f.field_type, registry, self.decls.type_aliases, f, sum_names, resolve=self._resolve_type_name,
                     enums=self.decls.enums, array_sizes=self.facts.array_sizes)
+                refuse_held_scope_type(fields[f.name], f"field '{f.name}'", f)
             registry[sd.name] = StructInfo(name=sd.name, fields=fields)
         return registry
 
@@ -432,6 +433,7 @@ class DeclarationResolver:
                     f"type",
                     std,
                 )
+            refuse_held_scope_type(variant_type, "a sum type's variant", std)
             if variant_type in written:
                 raise SemanticError(
                     f"Sum type '{shown(std.name)}' lists '{variant_type}' "
@@ -558,6 +560,7 @@ class DeclarationResolver:
         return_type = self._return_type(ext)
 
         for p, p_type in zip(ext.params, param_types):
+            refuse_held_scope_type(p_type, f"extern function '{shown(ext.name)}''s parameter '{p.name}'", p)
             if p_type.kind in (TypeKind.ARRAY, TypeKind.SLICE, TypeKind.STRUCT, TypeKind.SUM, TypeKind.STR):
                 raise SemanticError(
                     f"Extern function '{shown(ext.name)}''s parameter '{p.name}' has "

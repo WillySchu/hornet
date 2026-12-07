@@ -44,6 +44,7 @@ EXPECTED_EXIT_CODES = {
     'dict_heavy': 192,  # int- and str-keyed insert/delete/lookup/iterate
     'sum_type_walk': 7,  # recursive match dispatch over a sum-typed tree
     'binary_trees': 10,  # many short-lived heap trees and one long-lived: allocation and collection
+    'spawn_join': 3,  # 200,000 short tasks, a thousand at a time in a group: spawning, switching, and joining
 }
 
 # How many times each benchmark's compiled binary is run. A register wrongly shared between two
@@ -52,8 +53,9 @@ EXPECTED_EXIT_CODES = {
 RERUNS = 10 if TIER == 'full' else 1
 
 # Under --gc-stress, how often a benchmark that keeps much alive collects instead: each collection
-# looks through all of it, and before every one of binary_trees' millions of allocations would take hours.
-STRESS_EVERY = {'binary_trees': '50000'}
+# looks through all of it, and before every one of binary_trees' millions of allocations would take hours
+# (spawn_join's: a thousand tasks, and their stacks).
+STRESS_EVERY = {'binary_trees': '50000', 'spawn_join': '1000'}
 
 
 @GCC_SKIP

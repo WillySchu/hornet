@@ -82,7 +82,8 @@ def literal_on_heap(node, heap: set, structs: dict[str, StructInfo], sum_types: 
     return size > _STACK_ARRAY_LIMIT_BYTES
 
 
-_NO_POINTERS = (t.IntLit, t.EnumMember, t.BoolLit, t.StrLit, t.NoneLit, t.ZeroValue, t.NewEmptyDict, t.EmptySlice)
+_NO_POINTERS = (t.IntLit, t.EnumMember, t.BoolLit, t.StrLit, t.NoneLit, t.ZeroValue, t.NewEmptyDict, t.EmptySlice,
+                t.NewGroup)
 _OPERATORS = (t.Unary, t.Binary, t.StrConcat, t.StrCompare, t.TagTest, t.Len, t.DictContains, t.ElementContains,
               t.StrIndex, t.Print, t.Panic, t.DictDelete, t.EnumFromInt, t.EnumContains, t.EnumName, t.Format)
 
@@ -271,6 +272,12 @@ class EscapeAnalyzer:
             return {EXT}
         if isinstance(e, t.Call):
             return self._call(e)
+        if isinstance(e, (t.Spawn, t.Wait, t.Join)):
+            # The runtime's: a spawn's arguments are copied to its task, and what a task or group gives is its
+            # tasks' (so held elsewhere, as far as this frame goes).
+            for child in _children(e):
+                self._escape(self.vals(child))
+            return {EXT}
         raise TypeError(f"escape analysis: unhandled expression {type(e).__name__}")
 
     def _call(self, e: t.Call) -> set:

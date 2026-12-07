@@ -4,6 +4,10 @@
 from ir.ir import IRFunction, Temp
 from typesys import type_byte_width
 
+# Off Windows, a stack ends in protected memory of at least this much (a task's: runtime/switch_posix.c),
+# which a smaller frame can't step past; a larger one touches each page as it grows, so that it faults there.
+GUARD_PROBE_FROM = 64 * 1024
+
 
 def slot_alignment(width: int) -> int:
     """What a slot of `width` bytes is placed at a multiple of: enough for whatever it holds, whose

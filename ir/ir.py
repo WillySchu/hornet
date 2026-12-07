@@ -111,6 +111,11 @@ class IRStaticDataAddress:
 
 
 @dataclass
+class IRFunctionAddress(IRStaticDataAddress):
+    """dst = address of the function linked as `label` (a symbol, named as the target names them)."""
+
+
+@dataclass
 class IRCopy:
     """Copy value_type's width from src_address + src_offset to dst_address + dst_offset."""
     dst_address: IRValue
@@ -199,6 +204,7 @@ IRInstr = Union[
     IRCall,
     IRCast,
     IRCopy,
+    IRFunctionAddress,
     IRJump,
     IRLabel,
     IRLoad,

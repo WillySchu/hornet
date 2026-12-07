@@ -10,10 +10,11 @@ from ops import UnaryOp, BinaryOp
 __all__ = [
     'Node', 'Constant', 'BoolLiteral', 'NoneLiteral', 'StringLiteral', 'ByteLiteral', 'Variable', 'ArrayLiteral',
     'DictLiteral', 'Index', 'SliceLiteral', 'Slice', 'Call', 'Spread', 'Unary', 'Cast', 'Binary', 'Return',
-    'ArrayTypeExpr', 'SliceTypeExpr', 'PointerTypeExpr', 'DictTypeExpr', 'QualifiedTypeExpr', 'VarDecl', 'Assign',
-    'Field', 'StructField', 'MethodDef', 'StructDef', 'ExprStmt', 'IsCheck', 'If', 'Match', 'While', 'For', 'ForIn',
-    'Defer', 'Break', 'Continue', 'Param', 'Function', 'ExternFunctionDecl', 'IntrinsicDecl', 'ConstDecl', 'EnumMember',
-    'EnumDef', 'TypeAlias', 'SumTypeDef', 'ImportDecl', 'FromImportDecl', 'Program', 'stamp_file',
+    'ArrayTypeExpr', 'SliceTypeExpr', 'PointerTypeExpr', 'DictTypeExpr', 'ScopeTypeExpr', 'QualifiedTypeExpr',
+    'VarDecl', 'Assign', 'Field', 'StructField', 'MethodDef', 'StructDef', 'ExprStmt', 'IsCheck', 'If', 'Match',
+    'While', 'For', 'ForIn', 'Defer', 'Spawn', 'Break', 'Continue', 'Param', 'Function', 'ExternFunctionDecl',
+    'IntrinsicDecl', 'ConstDecl', 'EnumMember', 'EnumDef', 'TypeAlias', 'SumTypeDef', 'ImportDecl', 'FromImportDecl',
+    'Program', 'stamp_file',
 ]
 
 _PRETTY_MAX_WIDTH = 88
@@ -245,6 +246,13 @@ class DictTypeExpr(Node):
 
 
 @dataclass
+class ScopeTypeExpr(Node):
+    """`task[T]`, `task`, `group[T]`, or `group` (`kind`); `result_type` is None when untyped."""
+    kind: str
+    result_type: Optional[Any] = None
+
+
+@dataclass
 class QualifiedTypeExpr(Node):
     """`module.Name`; semantic analysis resolves it to the declaration's key (scopes.py)."""
     module: str
@@ -369,6 +377,13 @@ class Defer(Node):
     """`defer CALL`: the call's receiver and arguments are evaluated here; the call is made when the
     block this statement is in is left."""
     call: Node
+
+
+@dataclass
+class Spawn(Node):
+    """`spawn CALL [in GROUP]`: the call, run as a task of its own. A statement, or a task's initializer."""
+    call: Node
+    group: Optional[Node] = None
 
 
 @dataclass

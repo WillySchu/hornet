@@ -20,7 +20,8 @@ RUNTIME_DIR = REPO_ROOT / "runtime"
 # By name, so that a file left behind in runtime/ isn't built into it.
 RUNTIME_FILES = (
     "start.c", "stack.c", "stack_posix.c", "stack_windows.c", "memory.c", "heap.c", "panic.c", "format.c", "slice.c",
-    "dict.c", "io.c", "fs.c", "net.c", "system.c", "process_posix.c", "process_windows.c", "safepoint.c",
+    "dict.c", "io.c", "fs.c", "net.c", "system.c", "process_posix.c", "process_windows.c", "safepoint.c", "task.c",
+    "switch_posix.c", "switch_windows.c",
 )
 # The runtime's file that every program links whole: what runs before main is in it, and nothing
 # calls into it, so the linker would leave it out if it were taken from the archive with the rest.
@@ -128,12 +129,21 @@ def runtime_sources(target: Target) -> list[Path]:
 RUNTIME_CFLAGS = ["-O2", "-std=c11", "-fno-strict-aliasing", "-fwrapv"]
 
 
+def runtime_cflags(target: Target) -> list[str]:
+    """RUNTIME_CFLAGS, and no frame of the runtime's larger than half the protected memory below a task's
+    stack (runtime/switch_posix.c), which a frame would otherwise have to probe to be sure of meeting:
+    an error, said as macOS's compiler (clang) and GCC each have it said."""
+    limit = ["-Wframe-larger-than=32768", "-Werror=frame-larger-than"] if target.os == 'macos' \
+        else ["-Werror=frame-larger-than=32768"]
+    return RUNTIME_CFLAGS + limit
+
+
 def runtime_objects(target: Target) -> list[Path]:
     """The runtime built for `target`, as what a program links with it: start.c's object, then an
     archive of the rest, from which the linker takes only what the program uses. Built once and
     reused: the names carry a hash of the runtime's sources and the commands, so any change builds
     them anew. Written atomically, so concurrent builds can share them."""
-    command = c_compiler(target) + RUNTIME_CFLAGS + ["-c"]
+    command = c_compiler(target) + runtime_cflags(target) + ["-c"]
     digest = hashlib.sha256(" ".join(command + [archiver(target)]).encode())
     sources = runtime_sources(target)
     for path in [*sources, *sorted(RUNTIME_DIR.glob("*.h"))]:

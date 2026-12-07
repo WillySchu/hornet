@@ -13,17 +13,21 @@ from escape_analysis import analyze_array_escapes, is_heap_allocated, literal_on
 from ir.panics import PanicBlocks, located, message_label
 from ir.typedesc import type_descriptor
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRJump, IRLabel, IRLoad,
-    IRLocalAddress, IRMove, IRNullCheck, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp, Temp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRFunctionAddress, IRJump, IRLabel,
+    IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp,
+    Temp,
 )
 from ops import BinaryOp, UnaryOp
 from typesys import (
     DICT_HEADER_SIZE, DICT_HOLDS_POINTERS_FIELD, DICT_KEY_OFFSET_FIELD, DICT_STRIDE_FIELD, DICT_VALUE_OFFSET_FIELD,
-    SUM_PAYLOAD_OFFSET, Type, TypeKind, dict_bucket_layout, field_offsets, holds_pointers, type_byte_width,
+    SCOPE_KINDS, SUM_PAYLOAD_OFFSET, Type, TypeKind, dict_bucket_layout, field_offsets, holds_pointers,
+    type_byte_width,
 )
 
+# (A task or a group is a pointer to the runtime's record of it: the IR has it as a `*byte`.)
 _SCALAR_KINDS = {TypeKind.INT, TypeKind.INT32, TypeKind.INT8, TypeKind.UINT8, TypeKind.BOOL,
-                 TypeKind.POINTER, TypeKind.ENUM}
+                 TypeKind.POINTER, TypeKind.ENUM, *SCOPE_KINDS}
+_RECORD = Type(TypeKind.POINTER, element_type=Type.UINT8)
 
 
 class NotYetPorted(Exception):
@@ -54,11 +58,15 @@ _DICT_BUCKET_OCCUPIED = 1  # runtime/internal.h's HORNET_DICT_BUCKET_OCCUPIED
 
 def _as_int32(value):
     """`value` with an enum's type replaced by int32: an enum value is its member's index, and the
-    IR and backends know it only as that integer."""
+    IR and backends know it only as that integer. (And a task's or a group's by `*byte`.)"""
     if isinstance(value, (Temp, IRConst)) and value.type.kind == TypeKind.ENUM:
         return replace(value, type=Type.INT32)
+    if isinstance(value, (Temp, IRConst)) and value.type.kind in SCOPE_KINDS:
+        return replace(value, type=_RECORD)
     if isinstance(value, Type) and value.kind == TypeKind.ENUM:
         return Type.INT32
+    if isinstance(value, Type) and value.kind in SCOPE_KINDS:
+        return _RECORD
     if isinstance(value, list):
         return [_as_int32(item) for item in value]
     return value
@@ -626,7 +634,22 @@ class TypedFunctionBuilder:
         if isinstance(e, t.Call):
             ir, address = self.scratch_address(e.type)
             return ir + self.call(e, False, destination=address)[0], address
+        if isinstance(e, t.Wait):
+            return self.waited(e)
         raise NotYetPorted(f"a {e.type} from {type(e).__name__}")
+
+    def waited(self, e: t.Wait) -> tuple:
+        """(IR, address) of what `wait` gives: in the task's block, at its start; or a group's tasks' in a new
+        slice, which the runtime fills in a temporary."""
+        ir, record = self.value(e.value)
+        if e.value.type.kind == TypeKind.TASK:
+            block = self.temp()
+            return ir + [IRCall(dst=block, name='hornet_join', args=[record])], block
+        scratch_ir, address = self.scratch_address(e.type)
+        element = e.type.element_type
+        return ir + scratch_ir + [IRCall(dst=None, name='hornet_group_wait', args=[
+            record, IRConst(self.width(element), Type.INT64), IRConst(int(self.holds_pointers(element)), Type.INT64),
+            address])], address
 
     def write_into(self, dst, e) -> list:
         """Store composite value `e` at `dst` (new storage, or a place `e` can't be part of)."""
@@ -676,6 +699,9 @@ class TypedFunctionBuilder:
             return self.dict_literal(dst, e)
         if isinstance(e, t.Call):
             return self.call(e, False, destination=dst)[0]
+        if isinstance(e, t.Wait):
+            ir, source = self.waited(e)
+            return ir + [IRCopy(dst_address=dst, src_address=source, value_type=e.type)]
         raise NotYetPorted(f"composite {type(e).__name__}")
 
     def widen_sum(self, dst, e: t.WidenSum) -> list:
@@ -989,6 +1015,20 @@ class TypedFunctionBuilder:
             return ir + [IRBinOp(dst=result, op=BinaryOp.NOT_EQUAL, left=found, right=IRConst(0, Type.INT))], result
         if isinstance(e, t.ElementContains):
             return self.element_contains(e)
+        if isinstance(e, t.Spawn):
+            return self.spawn(e)
+        if isinstance(e, t.NewGroup):
+            group = self.temp(e.type)
+            typed = IRConst(int(e.type.element_type is not None), Type.INT64)
+            return [IRCall(dst=group, name='hornet_group_new', args=[typed])], group
+        if isinstance(e, t.Join) or isinstance(e, t.Wait) and e.type == Type.VOID:
+            ir, record = self.value(e.value)
+            name = 'hornet_join' if e.value.type.kind == TypeKind.TASK else 'hornet_group_join'
+            return ir + [IRCall(dst=None, name=name, args=[record])], None
+        if isinstance(e, t.Wait) and _scalar(e.type):
+            ir, address = self.waited(e)
+            loaded = self.temp(e.type)
+            return ir + [IRLoad(dst=loaded, address=address)], loaded
         if not _scalar(e.type):
             raise NotYetPorted(f"a {e.type} value ({type(e).__name__})")
         if isinstance(e, t.IntLit):
@@ -1074,6 +1114,29 @@ class TypedFunctionBuilder:
             result = self.temp(e.type)
             return left_ir + right_ir + [IRBinOp(dst=result, op=e.op, left=left, right=right, where=e.where)], result
         raise NotYetPorted(type(e).__name__)
+
+    def spawn(self, e: t.Spawn) -> tuple:
+        """(IR, the task, or None when it is spawned into a group): a new block, zeroed, with the arguments
+        stored in it in order; then the runtime makes the task, given the function it starts in, the
+        block, the group (or none), and where the spawn is."""
+        ir = []
+        if self.width(e.block):
+            block = self.temp()
+            ir.append(self.allocation(block, self.width(e.block), self.holds_pointers(e.block), count=1))
+            offsets = self.field_offsets(e.block)
+            for i, arg in enumerate(e.args):
+                offset_ir, address = self.offset(block, offsets[f"a{i}"])
+                ir += offset_ir + self.store(address, arg)
+        else:
+            block = IRConst(0, Type.INT64)
+        group_ir, group = self.value(e.group) if e.group is not None else ([], IRConst(0, Type.INT64))
+        entry, where = self.temp(), self.temp()
+        task = None if e.type == Type.VOID else self.temp(e.type)
+        return ir + group_ir + [
+            IRFunctionAddress(dst=entry, label=link_name(e.entry)),
+            IRStaticDataAddress(dst=where, label=message_label(self.ir_program, e.where or "")),
+            IRCall(dst=task, name='hornet_spawn', args=[entry, block, group, where]),
+        ], task
 
     def address_of(self, e: t.AddressOf) -> tuple:
         place = e.place

@@ -52,9 +52,66 @@ void hornet__catch_stack_overflow(void);
 // The program's function that `address` is in, or NULL.
 const char *hornet__function_at(const char *address);
 
-// The rest of what is said: " in 'function'\n", or only the newline if there is no function to name.
-// Its length. (Nothing here allocates.)
+// The rest of what is said: " in 'function'" (if there is one to name), what a panic in a task says of
+// it, and the newline. Its length. (Nothing here allocates.)
 size_t hornet__stack_overflow_rest(char *text, size_t room, const char *function);
+
+// ---- Tasks (task.c), and their stacks (switch_posix.c, switch_windows.c).
+//
+// Every task runs on the one thread, on a stack of its own, until it waits: then another that is
+// ready runs. `main` is a task too, from the first spawn, on the thread's own stack.
+
+enum { HORNET_TASK_READY, HORNET_TASK_RUNNING, HORNET_TASK_PARKED, HORNET_TASK_DONE };
+
+struct hornet_group;
+
+// A task's record: on the heap, so that it lives while anything refers to it (its task, its group,
+// a variable of the program's).
+struct hornet_task {
+    void *context;            // its fiber (Windows)
+    uintptr_t saved_sp;       // while it isn't running: its stack pointer (Windows: below the registers it keeps)
+    uintptr_t stack_low;      // its stack's lowest address, guard included (POSIX); 0 for main's
+    uintptr_t stack_high;     // and the top, above its first frame (Windows: known once it has run)
+    void (*entry)(void *);    // the function it starts in, given `block`
+    void *block;              // what the spawn left it: room for the result, then the arguments
+    const char *where;        // the spawn's `file:line:col`; NULL for main
+    struct hornet_group *group;
+    struct hornet_task *waiters;      // tasks waiting for it to be done, linked by wait_next
+    struct hornet_task *wait_next;
+    struct hornet_task *run_next;     // the next ready task, while it is ready
+    struct hornet_task *waiting_for;  // while it is parked: the task, or the group's task, it waits for
+    int64_t live_index;       // where it is in the table of live tasks
+    int64_t group_index;      // and in its group's list
+    int state;
+};
+
+// Run `hornet__task_start` when it is first switched to: false if there is no memory for its stack.
+int hornet__stack_new(struct hornet_task *task);
+// Its stack, once the task is done and is off it.
+void hornet__stack_free(struct hornet_task *task);
+// How large a task's stack is: HORNET_TASK_STACK's bytes (with K, M, or G after the number: so many of
+// those), or 1 MB.
+size_t hornet__task_stack_size(void);
+// Main becoming a task, at the first spawn.
+void hornet__stacks_start(struct hornet_task *main_task);
+// Stop running `from` and go on with `to`, where it left off: until something switches back to `from`.
+void hornet__switch_to(struct hornet_task *from, struct hornet_task *to);
+// Where a task begins, on its own stack.
+void hornet__task_start(void);
+
+// The running task's stack: false while main is running (or before the first spawn).
+int hornet__running_stack(uintptr_t *low, uintptr_t *high);
+// The top of main's stack, while it runs: above every frame of the program's (heap.c).
+uintptr_t hornet__thread_stack_top(void);
+// For the collector: `mark` each range that may hold a pointer to the heap that is the runtime's to
+// know of: the other tasks' stacks, and its tables of tasks.
+void hornet__mark_tasks(void (*mark)(uintptr_t low, uintptr_t high));
+
+// Where the running task was spawned, or NULL in main: a panic says so after its message, as
+// ` (in a task spawned at file:line:col)`.
+const char *hornet__running_task_where(void);
+// The end of a panic, after its message: that, a newline, and abort().
+void hornet__panic_end(void);
 
 // ---- Memory (memory.c).
 //

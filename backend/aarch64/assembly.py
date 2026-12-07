@@ -69,6 +69,12 @@ class GlobalPage:
 
 
 @dataclass(frozen=True)
+class GlobalPageOffset:
+    """A global symbol's offset within its page (add operand), named as the target names it."""
+    name: str
+
+
+@dataclass(frozen=True)
 class Cond:
     """A condition code operand, e.g. `eq` in `cset w0, eq`."""
     name: str
@@ -81,7 +87,8 @@ class Shift:
     amount: int
 
 
-Operand = Union[Reg, Imm, Mem, FrameSlot, LabelRef, SymPage, SymPageOffset, SymMem, GlobalPage, Cond, Shift]
+Operand = Union[Reg, Imm, Mem, FrameSlot, LabelRef, SymPage, SymPageOffset, SymMem, GlobalPage, GlobalPageOffset, Cond,
+                Shift]
 
 
 @dataclass

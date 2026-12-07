@@ -12,9 +12,9 @@ from enum import Enum
 import parser as syntax
 import typed_ast
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRSafepoint, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRJump, IRLabel, IRLoad,
-    IRLocalAddress, IRMove, IRNullCheck, IRProgram, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore,
-    IRUnOp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRSafepoint, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRFunctionAddress,
+    IRJump, IRLabel, IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRProgram, IRReturn, IRSliceBoundsCheck,
+    IRStaticDataAddress, IRStore, IRUnOp,
 )
 from ir.program_builder import build_ir_program
 from lexer import TokenType, lex
@@ -179,6 +179,8 @@ def _instruction(instr) -> str:
         text = f"store {_place(instr.address, instr.offset)} = {_operand(instr.value)} as {instr.value_type}"
     elif isinstance(instr, IRLocalAddress):
         text = f"{_defined(instr.dst)} = address of slot {instr.slot}"
+    elif isinstance(instr, IRFunctionAddress):
+        text = f"{_defined(instr.dst)} = address of function {instr.label}"
     elif isinstance(instr, IRStaticDataAddress):
         text = f"{_defined(instr.dst)} = address of {instr.label}"
     elif isinstance(instr, IRCopy):

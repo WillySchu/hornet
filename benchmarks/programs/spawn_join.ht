@@ -1,0 +1,14 @@
+# Many short tasks, spawned a thousand at a time into a group and their results summed: what a spawn,
+# a task's start and end, and waiting for it cost.
+def int work(int i):
+    return i % 7 + 1
+
+def int main():
+    int total = 0
+    for int round = 0; round < 200; round += 1:
+        group[int] g
+        for int i = 0; i < 1000; i += 1:
+            spawn work(round + i) in g
+        for x in wait(g):
+            total += x
+    return total % 256

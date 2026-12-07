@@ -11,7 +11,7 @@
 //
 // The collector is conservative: it can't tell a pointer from a number that looks like one, so
 // takes every word that is the address of (anywhere in) an object as keeping it, starting from the
-// stack and the registers (there are no other roots: Hornet has no globals) and following the words
+// stack and the registers (and the other tasks' stacks: Hornet has no globals) and following the words
 // of each object found that may hold pointers. What none of them reach is freed. It runs when an
 // allocation finds that as much has been allocated since it last ran as was alive then (8 MB at
 // least), and before memory is refused.
@@ -485,8 +485,7 @@ HORNET_NO_SANITIZE static void hornet_mark_range(uintptr_t low, uintptr_t high) 
     }
 }
 
-// The top of the stack: above every frame of the program's.
-static uintptr_t hornet_stack_top(void) {
+uintptr_t hornet__thread_stack_top(void) {
 #ifdef _WIN32
     ULONG_PTR low, high;
     GetCurrentThreadStackLimits(&low, &high);
@@ -499,15 +498,18 @@ static uintptr_t hornet_stack_top(void) {
 #endif
 }
 
-// The stack, from this function's frame up: below its caller's, where the registers were put.
+// The running task's stack, from this function's frame up: below its caller's, where the registers were
+// put.
 __attribute__((noinline)) HORNET_NO_SANITIZE static void hornet_mark_the_stack(void) {
     volatile uintptr_t here = 0;
-    hornet_mark_range((uintptr_t)&here, hornet_stack_top());
+    uintptr_t low, high;
+    hornet_mark_range((uintptr_t)&here, hornet__running_stack(&low, &high) ? high : hornet__thread_stack_top());
 }
 
 static void hornet_mark_from_roots(void) {
     __builtin_unwind_init();  // the registers that callers expect kept, into this frame, where they are scanned
     hornet_mark_the_stack();
+    hornet__mark_tasks(hornet_mark_range);
     while (hornet_mark_count > 0) {
         struct hornet_heap_object object = hornet_mark_stack[--hornet_mark_count];
         hornet_mark_range((uintptr_t)object.start, (uintptr_t)object.start + (uintptr_t)object.size);

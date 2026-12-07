@@ -1,4 +1,4 @@
-"""A builtin function's name (`print`, `len`, `append`, `del`, `bytes`, `panic`) can't be declared
+"""A builtin function's name (`print`, `len`, `append`, `del`, `bytes`, `panic`, `wait`) can't be declared
 or imported under, in the entry file or in a module: it would replace the builtin there."""
 
 import pytest
@@ -18,7 +18,7 @@ def _analyze(tmp_path, **files):
 
 
 def test_the_builtins():
-    assert BUILTIN_FUNCTION_NAMES == {'print', 'len', 'append', 'del', 'bytes', 'panic', 'format'}
+    assert BUILTIN_FUNCTION_NAMES == {'print', 'len', 'append', 'del', 'bytes', 'panic', 'format', 'wait'}
 
 
 @pytest.mark.parametrize("declaration", [

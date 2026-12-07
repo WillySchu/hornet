@@ -6,9 +6,9 @@ place in the program, so the scope is given at each call."""
 
 from typing import Dict, Optional
 
-from parser import ArrayTypeExpr, DictTypeExpr, Node, PointerTypeExpr, QualifiedTypeExpr, SliceTypeExpr
+from parser import ArrayTypeExpr, DictTypeExpr, Node, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr, SliceTypeExpr
 from semantic.errors import SemanticError
-from typesys import INTEGER_TYPES, EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
+from typesys import INTEGER_TYPES, SCOPE_KINDS, EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
 
 TYPE_NAMES = {
     'int': Type.INT,
@@ -23,6 +23,14 @@ TYPE_NAMES = {
 }
 
 VALID_DICT_KEY_TYPES = INTEGER_TYPES | {Type.BOOL, Type.STR}
+
+
+def refuse_held_scope_type(t: Type, holder: str, node: Optional[Node]) -> None:
+    """A task or a group is only a local or a parameter: `holder` ("a slice's element", ...) can't be one."""
+    if t.kind in SCOPE_KINDS:
+        raise SemanticError(
+            f"{holder[0].upper() + holder[1:]} can't be a {t.kind.name.lower()} ({t}) -- a task or group is only "
+            f"ever a local variable or a parameter, so that it never outlives the block it was declared in", node)
 
 
 def type_from_name(
@@ -40,14 +48,24 @@ def type_from_name(
     value of each `[EXPR]T` size that isn't a plain number."""
     if isinstance(type_expr, ArrayTypeExpr):
         element = type_from_name(type_expr.element_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(element, "an array's element", node)
         size = type_expr.size if isinstance(type_expr.size, int) else array_sizes[type_expr.nid]
         return Type(TypeKind.ARRAY, element_type=element, size=size)
     if isinstance(type_expr, SliceTypeExpr):
         element = type_from_name(type_expr.element_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(element, "a slice's element", node)
         return Type(TypeKind.SLICE, element_type=element)
+    if isinstance(type_expr, ScopeTypeExpr):
+        kind = TypeKind.TASK if type_expr.kind == 'task' else TypeKind.GROUP
+        if type_expr.result_type is None:
+            return Type(kind)
+        result = type_from_name(type_expr.result_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(result, f"a {type_expr.kind}'s result", node)
+        return Type(kind, element_type=result)
     if isinstance(type_expr, PointerTypeExpr):
         # Pointer-to-pointer is rejected for now.
         pointee = type_from_name(type_expr.pointee_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(pointee, "what a pointer points to", node)
         if pointee.kind == TypeKind.POINTER:
             raise SemanticError(
                 "Pointer-to-pointer types aren't supported yet -- "
@@ -59,6 +77,7 @@ def type_from_name(
         key_type = type_from_name(type_expr.key_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
         value_type = type_from_name(
             type_expr.value_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(value_type, "a dict's value", node)
         if key_type not in VALID_DICT_KEY_TYPES and key_type.kind != TypeKind.ENUM:
             raise SemanticError(
                 f"'{key_type}' can't be a dict's own key type -- only "
@@ -112,4 +131,8 @@ class TypeResolver:
         """A def's or extern's return type: VOID when it declares none, NEVER for `never`."""
         if decl.return_type is None:
             return Type.VOID
-        return Type.NEVER if decl.return_type == 'never' else self.resolve(decl.return_type, decl, scope)
+        if decl.return_type == 'never':
+            return Type.NEVER
+        result = self.resolve(decl.return_type, decl, scope)
+        refuse_held_scope_type(result, "a function's result", decl)
+        return result

@@ -1,4 +1,4 @@
-"""Types as they are written: `int`, `[3]T`, `[]T`, `*T`, `dict[K]V`, a name, `alias.Name`.
+"""Types as they are written: `int`, `[3]T`, `[]T`, `*T`, `dict[K]V`, `task[T]`, `group[T]`, a name, `alias.Name`.
 
 An array's size may be an expression, and an expression may hold a type (a typed literal, an `is`
 check), so this module and expressions.py need each other: each imports the other whole and calls
@@ -10,7 +10,7 @@ from lexer import TokenType, describe_token
 from parser import expressions
 from parser.errors import ParseError
 from parser.nodes import (
-    ArrayTypeExpr, DictTypeExpr, PointerTypeExpr, QualifiedTypeExpr, SliceTypeExpr,
+    ArrayTypeExpr, DictTypeExpr, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr, SliceTypeExpr,
 )
 from parser.stream import TokenStream
 
@@ -27,7 +27,9 @@ def check_starts_with_return_type(p: TokenStream) -> bool:
         TokenType.STR,
         TokenType.OPEN_BRACKET,
         TokenType.STAR,
-        TokenType.DICT
+        TokenType.DICT,
+        TokenType.TASK,
+        TokenType.GROUP
     ) or (
             p.check(TokenType.IDENTIFIER) and p.peek(1).type == TokenType.IDENTIFIER
     ) or (
@@ -44,6 +46,13 @@ def parse_return_type(p: TokenStream):
 
 
 def parse_type(p: TokenStream) -> Union[str, ArrayTypeExpr, SliceTypeExpr, PointerTypeExpr, DictTypeExpr]:
+    if p.check(TokenType.TASK, TokenType.GROUP):
+        tok = p.advance()
+        result_type = None
+        if p.match(TokenType.OPEN_BRACKET):
+            result_type = parse_type(p)
+            p.expect(TokenType.CLOSE_BRACKET, f"Expected ']' after a {tok.val}'s own result type")
+        return ScopeTypeExpr(kind=tok.val, result_type=result_type, line=tok.line, col=tok.col)
     if p.check(TokenType.DICT):
         dict_tok = p.advance()
         p.expect(TokenType.OPEN_BRACKET, "Expected '[' after 'dict'")
@@ -112,7 +121,7 @@ def parse_qualifiable_type_name(
         p: TokenStream,
         expected_message: str) -> Union[str, QualifiedTypeExpr, ArrayTypeExpr, SliceTypeExpr, PointerTypeExpr]:
     """A possibly qualified type name, builtin type keyword, `none`, or array/slice/pointer/dict type."""
-    if p.check(TokenType.STAR, TokenType.OPEN_BRACKET, TokenType.DICT):
+    if p.check(TokenType.STAR, TokenType.OPEN_BRACKET, TokenType.DICT, TokenType.TASK, TokenType.GROUP):
         return parse_type(p)
     if p.check(
             TokenType.INT,

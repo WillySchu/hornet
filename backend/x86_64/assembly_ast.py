@@ -467,6 +467,11 @@ class LeaQ(Instruction):
 
 
 @dataclass
+class LeaQSymbol(LeaQ):
+    """RIP-relative address of a global symbol `label` (the Emitter applies the target's symbol naming)."""
+
+
+@dataclass
 class LeaQFrame(Instruction):
     """`leaq offset(%rbp), dst`."""
     offset: int

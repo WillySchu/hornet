@@ -13,3 +13,6 @@ class Context:
     # `EXPR is T as NAME` checks that may bind NAME where they are (an `if`'s or a `match`'s); those that have.
     bindable: set = dataclasses.field(default_factory=set)
     bound: set = dataclasses.field(default_factory=set)
+    # Variables naming a task or group where one may be named: `wait`'s operand, a spawn's group, and an
+    # argument for a parameter of its type. (Anywhere else, one is refused: it never leaves its block.)
+    handed: set = dataclasses.field(default_factory=set)

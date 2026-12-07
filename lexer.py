@@ -93,6 +93,9 @@ class TokenType(Enum):
     DICT = auto()
     CONST = auto()
     NEVER = auto()
+    SPAWN = auto()
+    TASK = auto()
+    GROUP = auto()
 
     NEWLINE = auto()
     INDENT = auto()
@@ -178,6 +181,9 @@ class Lexer:
             'dict': TokenType.DICT,
             'const': TokenType.CONST,
             'never': TokenType.NEVER,
+            'spawn': TokenType.SPAWN,
+            'task': TokenType.TASK,
+            'group': TokenType.GROUP,
         }
 
         self.rules = [

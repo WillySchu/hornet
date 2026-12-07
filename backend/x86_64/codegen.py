@@ -13,10 +13,13 @@ from backend.x86_64.assembly_ast import (
     AsmFunction,
     AsmProgram,
     CallInstr,
+    CmpQ,
     Directive,
     FrameSlot,
     Imm,
     Instruction,
+    Ja,
+    Label,
     LeaQFrame,
     LeaQFrameSlot,
     Leave,
@@ -34,7 +37,7 @@ from backend.x86_64.emitter import Emitter
 from backend.x86_64.peephole import optimize_asm
 from ir.ir import IRCall, IRFunction, IRProgram
 from backend.x86_64.ir_lowering import InstructionSelector
-from backend.common.frame import Frame
+from backend.common.frame import GUARD_PROBE_FROM, Frame
 from backend.common.regalloc import allocate_registers
 from backend.x86_64.scalars_lowering import ScalarsLoweringMixin
 from backend.x86_64.utils import as_qword_register
@@ -140,6 +143,14 @@ class CodeGenerator(
             # ___chkstk_ms touches each page of the %rax bytes below %rsp; it changes no register.
             prologue += [Mov(src=Imm(self.frame.size), dst=Register('eax')), CallInstr('___chkstk_ms'),
                          SubQ(src=Register('rax'), dst=Register('rsp'))]
+        elif self.frame.size >= GUARD_PROBE_FROM:
+            # A page at a time, each touched, to where %r11 (free here) says the frame ends.
+            probe = ir_program.ids.new_label("stack_probe")
+            prologue += [MovQ(src=Register('rsp'), dst=Register('r11')),
+                         SubQ(src=Imm(self.frame.size), dst=Register('r11')), Label(probe),
+                         SubQ(src=Imm(4096), dst=Register('rsp')), MovQ(src=Imm(0), dst=Memory('rsp', 0)),
+                         CmpQ(src=Register('r11'), dst=Register('rsp')), Ja(probe),
+                         MovQ(src=Register('r11'), dst=Register('rsp'))]
         elif self.frame.size:
             prologue.append(SubQ(src=Imm(self.frame.size), dst=Register('rsp')))
         if self.frame.size:

@@ -203,11 +203,9 @@ void hornet_panic_missing_key(const char *msg, const unsigned char *key_desc) {
     } else {
         hornet__stringify((void *)hornet_missing_key, key_desc, 1, &buf);
     }
-    hornet_buf_append_byte(&buf, '\n');
     fflush(stdout);  // the program's own output first
     fwrite(buf.ptr, 1, (size_t)buf.len, stderr);
-    fflush(stderr);
-    abort();
+    hornet__panic_end();
 }
 
 // The bucket holding the key, or NULL. (The probe loops keep the layout in locals: these are the hot

@@ -12,7 +12,7 @@ from parser import expressions, type_exprs
 from parser.errors import ParseError
 from parser.nodes import (
     ArrayTypeExpr, Assign, Break, Call, Continue, Defer, ExprStmt, Field, For, ForIn, If, Index, IsCheck, Match, Node,
-    QualifiedTypeExpr, Return, SliceTypeExpr, Unary, VarDecl, Variable, While,
+    QualifiedTypeExpr, Return, SliceTypeExpr, Spawn, Unary, VarDecl, Variable, While,
 )
 from parser.stream import TokenStream
 
@@ -82,7 +82,9 @@ def parse_statement(p: TokenStream) -> Node:
             TokenType.BOOL,
             TokenType.STR,
             TokenType.OPEN_BRACKET,
-            TokenType.DICT
+            TokenType.DICT,
+            TokenType.TASK,
+            TokenType.GROUP
     ):
         # Type may start a VarDecl or a typed literal statement; parse it once, then decide.
         start_tok = p.current()
@@ -103,6 +105,8 @@ def parse_statement(p: TokenStream) -> Node:
         return parse_for(p)
     if p.check(TokenType.DEFER):
         return parse_defer(p)
+    if p.check(TokenType.SPAWN):
+        return parse_spawn(p)
     if p.check(TokenType.BREAK):
         return parse_break(p)
     if p.check(TokenType.CONTINUE):
@@ -184,7 +188,9 @@ def _parse_for_init_clause(p: TokenStream) -> Node:
             TokenType.BOOL,
             TokenType.STR,
             TokenType.OPEN_BRACKET,
-            TokenType.DICT
+            TokenType.DICT,
+            TokenType.TASK,
+            TokenType.GROUP
     ):
         parsed_type = type_exprs.parse_type(p)
         return parse_var_decl(p, var_type=parsed_type, start_tok=start_tok)
@@ -218,6 +224,22 @@ def parse_defer(p: TokenStream) -> Defer:
     if not isinstance(call, Call):
         raise p.error("'defer' takes a call, as in `defer file.close()`: what is deferred is calling it", tok)
     return Defer(call=call, line=tok.line, col=tok.col)
+
+
+def parse_spawn(p: TokenStream) -> Spawn:
+    """`spawn CALL [in GROUP]`. (The call is read as a postfix expression, so that `in` isn't taken for
+    a membership test.)"""
+    tok = p.expect(TokenType.SPAWN, "Expected 'spawn'")
+    call = expressions.parse_postfix(p)
+    if not isinstance(call, Call):
+        raise p.error("'spawn' takes a call, as in `spawn work(job)`: what is spawned is calling it", tok)
+    group = expressions.parse_postfix(p) if p.match(TokenType.IN) else None
+    return Spawn(call=call, group=group, line=tok.line, col=tok.col)
+
+
+def _value_or_spawn(p: TokenStream) -> Node:
+    """What is given a variable: an expression, or a spawn (which only a task's declaration takes)."""
+    return parse_spawn(p) if p.check(TokenType.SPAWN) else expressions.parse_expression(p)
 
 
 def parse_break(p: TokenStream) -> Break:
@@ -331,7 +353,7 @@ def parse_var_decl(p: TokenStream, var_type: Optional[Union[str, 'ArrayTypeExpr'
     name_tok = p.expect(TokenType.IDENTIFIER, "Expected a variable name")
     init = None
     if p.match(TokenType.ASSIGN):
-        init = expressions.parse_expression(p)
+        init = _value_or_spawn(p)
     return VarDecl(name=name_tok.val, var_type=var_type, init=init, line=start_tok.line, col=start_tok.col)
 
 
@@ -356,6 +378,6 @@ def parse_expr_stmt_or_assign(p: TokenStream) -> Node:
         if not assignable:
             raise p.error(f"Left-hand side of '{op_tok.val}' is not assignable", op_tok)
         p.advance()
-        value = expressions.parse_expression(p)
+        value = _value_or_spawn(p)
         return Assign(target=expr, value=value, op=compound_op, line=expr.line, col=expr.col)
     return ExprStmt(expr=expr, line=expr.line, col=expr.col)

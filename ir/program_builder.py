@@ -21,14 +21,16 @@ def _called(node, names: set) -> None:
     elif isinstance(node, typed._Node):
         if isinstance(node, typed.Call) and node.kind == 'function':
             names.add(node.name)
+        if isinstance(node, typed.Spawn):  # (the function its task starts in, which calls the one spawned)
+            names.add(node.entry)
         for f in fields(node):
             _called(getattr(node, f.name), names)
 
 
 def reachable_functions(program: typed.Program) -> tuple:
-    """The functions that `main` can reach through calls, in the program's order. Every call is
-    resolved by now, and nothing else can call a function (there are no function values, and C
-    can't call in), so the rest can never run. A program without `main` keeps them all."""
+    """The functions that `main` can reach through calls (and spawns), in the program's order. Every
+    call is resolved by now, and nothing else can call a function (there are no function values, and C
+    calls only a spawn's own), so the rest can never run. A program without `main` keeps them all."""
     by_name = {fn.name: fn for fn in program.functions}
     if 'main' not in by_name:
         return program.functions

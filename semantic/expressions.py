@@ -24,7 +24,7 @@ from semantic.constants import ConstEvaluator
 from semantic.context import Context
 from semantic.errors import SemanticError
 from semantic.flow import Scopes
-from typesys import BYTE_SLICE, INTEGER_TYPES, Type, TypeKind
+from typesys import BYTE_SLICE, INTEGER_TYPES, SCOPE_KINDS, Type, TypeKind
 
 # ADD is excluded: it also concatenates strings.
 _INT_ONLY_BINARY_OPS = {
@@ -224,6 +224,14 @@ class ExpressionChecker:
         t, self.facts.decls[expr.nid] = self.resolve(expr.name, expr)
         if self.facts.decls[expr.nid] is None:
             self.facts.const_refs[expr.nid] = self.const_key(expr.name)
+        if t.kind in SCOPE_KINDS and expr.nid not in self.context.handed:
+            uses = f"waited for (`wait({expr.name})`)"
+            if t.kind == TypeKind.GROUP:
+                uses = f"spawned into (`spawn f() in {expr.name}`), " + uses
+            kind = t.kind.name.lower()
+            raise SemanticError(
+                f"'{expr.name}' is a {kind} ({t}): it can only be {uses}, or given to a function's {kind} "
+                f"parameter -- a {kind} never leaves the block it was declared in", expr)
         return t
 
     def check_is_check(self, expr: IsCheck) -> Type:

@@ -4,7 +4,7 @@ import dataclasses
 import parser as syntax
 import typed_ast as typed
 from ops import BinaryOp, UnaryOp
-from typesys import Type, TypeKind
+from typesys import StructInfo, Type, TypeKind
 
 
 _BYTE_SLICE = Type(TypeKind.SLICE, element_type=Type.UINT8)
@@ -34,6 +34,7 @@ class TypedTreeBuilder:
         self.intrinsics = decls.intrinsic_original_names  # name -> the intrinsic's own name
         self.externs = decls.extern_names
         self.return_type = None
+        self.entries = []  # the functions spawned tasks start in, made as their spawns are met
 
     def ty(self, e) -> Type:
         return self.facts.types[e.nid]
@@ -50,8 +51,8 @@ class TypedTreeBuilder:
         return typed.IntLit(self.ty(e), value)
 
     def program(self, functions) -> typed.Program:
-        return typed.Program(tuple(self.function(fn) for fn in functions), self.structs, self.sum_types,
-                             self.symbols, self.enums)
+        built = tuple(self.function(fn) for fn in functions)
+        return typed.Program(built + tuple(self.entries), self.structs, self.sum_types, self.symbols, self.enums)
 
     def function(self, fn: syntax.Function) -> typed.Function:
         self.return_type = self.facts.returns[fn.nid]
@@ -79,7 +80,7 @@ class TypedTreeBuilder:
 
     def _statement(self, s) -> list:
         if isinstance(s, syntax.VarDecl):
-            return [self.declare(s)]
+            return self.declare(s)
         if isinstance(s, syntax.Assign):
             if isinstance(s.target, syntax.Variable) and s.target.name == '_':  # thrown away
                 return [typed.ExprStmt(self.expr(s.value))]
@@ -126,6 +127,11 @@ class TypedTreeBuilder:
             return [typed.ForIn(kind, iterable, tuple(self.facts.for_symbols[s.nid]), self.block(s.body))]
         if isinstance(s, syntax.Defer):
             return self.defer(s)
+        if isinstance(s, syntax.Spawn) and s.group is not None:
+            group = self.expr(s.group)
+            return [typed.ExprStmt(self._at(self.spawn(s, Type.VOID, group), s))]
+        if isinstance(s, syntax.Spawn):  # its task is kept in a variable of its own, to wait for
+            return self.joined(self.symbols.new('spawned', 'local', Type(TypeKind.TASK), s), s)
         if isinstance(s, syntax.Break):
             return [typed.Break()]
         if isinstance(s, syntax.Continue):
@@ -153,10 +159,45 @@ class TypedTreeBuilder:
                 operands[field.name] = tuple(kept(v) for v in value)
         return declarations + [typed.Defer(dataclasses.replace(call, **operands))]
 
-    def declare(self, s: syntax.VarDecl) -> typed.Declare:
+    def declare(self, s: syntax.VarDecl) -> list:
         symbol = self.facts.symbols[s.nid]
+        if symbol.type.kind in (TypeKind.TASK, TypeKind.GROUP):
+            return self.joined(symbol, s)
         init = self.zero(symbol.type) if s.init is None else self.convert(s.init, symbol.type)
-        return typed.Declare(symbol, init)
+        return [typed.Declare(symbol, init)]
+
+    def joined(self, symbol, s) -> list:
+        """A task's or a group's variable (declared by `s`: a VarDecl, or a spawn that keeps no task), and
+        the wait for it that leaving its block does."""
+        if symbol.type.kind == TypeKind.GROUP:
+            init, made = typed.NewGroup(symbol.type), s
+        else:
+            made = s if isinstance(s, syntax.Spawn) else s.init  # (where the spawn is)
+            init = self.spawn(made, symbol.type, None)
+        local = typed.Local(symbol.type, symbol)
+        return [typed.Declare(symbol, self._at(init, made)), typed.Defer(self._at(typed.Join(Type.VOID, local), s))]
+
+    def spawn(self, s: syntax.Spawn, type_: Type, group) -> typed.Spawn:
+        """A spawn of `s`'s call, and the function its task starts in, which takes a pointer to a block
+        holding the call's result, then its arguments: it calls the function with them, and stores the
+        result."""
+        call = self.call(s.call)
+        # (Named so that nothing declared can be, and shown as the function spawned: see function_table.py.)
+        entry = f"spawn.{len(self.entries)}${call.name}"
+        result = () if call.type in (Type.VOID, Type.NEVER) else (('result', call.type),)
+        fields = dict(result + tuple((f"a{i}", a.type) for i, a in enumerate(call.args)))
+        self.structs[f"{entry}$block"] = StructInfo(f"{entry}$block", fields)
+        block_type = Type(TypeKind.STRUCT, struct_name=f"{entry}$block")
+        block = self.symbols.new('block', 'param', Type(TypeKind.POINTER, element_type=block_type), s)
+        pointer = typed.Local(block.type, block)
+        names = list(fields)
+        args = tuple(typed.FieldAccess(a.type, pointer, f"a{i}", names.index(f"a{i}"), True)
+                     for i, a in enumerate(call.args))
+        called = self._at(typed.Call(call.type, call.name, call.kind, args), s)
+        stored = typed.Assign(typed.FieldAccess(call.type, pointer, 'result', 0, True), called) if result \
+            else typed.ExprStmt(called)
+        self.entries.append(typed.Function(entry, (block,), Type.VOID, (self._at(stored, s),)))
+        return typed.Spawn(type_, entry, block_type, call.args, group)
 
     def if_statement(self, s: syntax.If) -> list:
         if not (isinstance(s.condition, syntax.IsCheck) and s.condition.binds):
@@ -374,6 +415,8 @@ class TypedTreeBuilder:
             return typed.BytesFromStr(_BYTE_SLICE, self.expr(args[0]))
         if name == 'panic':
             return typed.Panic(Type.NEVER, self.expr(args[0]))
+        if name == 'wait':
+            return typed.Wait(self.ty(e), self.expr(args[0]))
         if name == 'format':
             template = self.facts.formats[e.nid]
             if len(args) == 1:  # nothing to fill in: the text itself

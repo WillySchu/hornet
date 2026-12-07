@@ -1,0 +1,10 @@
+def int main():
+    task[int] t = spawn work(1)
+    task done = spawn tidy()
+    group[[]str] names
+    group rest
+    spawn name(2) in names
+    spawn p.check(3, 4) in rest  # a method
+    [][]str got = wait(names)
+    wait(rest)
+    return wait(t)

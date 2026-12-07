@@ -12,13 +12,16 @@
 
 // From a buffer on the stack: this is no time to allocate.
 void hornet__out_of_memory(int64_t count, int64_t size) {
-    char message[96];
+    char message[384];
+    const char *task = hornet__running_task_where();
     int n = size < 0
-        ? snprintf(message, sizeof message, "panic: out of memory (allocating %lld bytes)\n", (long long)count)
-        : snprintf(message, sizeof message, "panic: out of memory (allocating %lld x %lld bytes)\n",
+        ? snprintf(message, sizeof message, "panic: out of memory (allocating %lld bytes)", (long long)count)
+        : snprintf(message, sizeof message, "panic: out of memory (allocating %lld x %lld bytes)",
                    (long long)count, (long long)size);
+    n += snprintf(message + n, sizeof message - (size_t)n, task != NULL ? " (in a task spawned at %s)\n" : "%s\n",
+                  task != NULL ? task : "");
     fflush(stdout);  // the program's own output first
-    ssize_t written = write(2, message, (size_t)n);
+    ssize_t written = write(2, message, (size_t)n < sizeof message ? (size_t)n : sizeof message - 1);
     (void)written;
     abort();
 }

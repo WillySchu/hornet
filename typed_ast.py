@@ -402,6 +402,36 @@ class DictDelete(Expr):
     key: Expr
 
 
+@dataclass(frozen=True)
+class Spawn(Expr):
+    """A spawn: a new task (its type a task), or nothing (VOID) when spawned into `group`. The task starts in
+    function `entry`, given a new block of struct type `block`: the result (if the function gives one),
+    then `args`, the function's arguments, stored there here."""
+    entry: str
+    block: Type
+    args: tuple
+    group: Optional[Expr]
+
+
+@dataclass(frozen=True)
+class NewGroup(Expr):
+    """A group's value as declared: a new, empty one."""
+
+
+@dataclass(frozen=True)
+class Wait(Expr):
+    """`wait(t)`, `wait(g)`: once the task, or every task of the group so far, is done, its result, or
+    theirs in a slice in the order they were spawned (VOID: a task or group without a result type)."""
+    value: Expr
+
+
+@dataclass(frozen=True)
+class Join(Expr):
+    """Wait for a task, or a group's tasks, to be done (VOID): what leaving the block it is declared in does,
+    deferred where it is declared."""
+    value: Expr
+
+
 # -- statements
 
 @dataclass(frozen=True)

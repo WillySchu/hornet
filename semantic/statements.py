@@ -8,15 +8,15 @@ from typing import Dict, List, Optional
 
 from parser import (
     Assign, Binary, Break, Call, Continue, Defer, ExprStmt, Field, For, ForIn, Function, If, Index, IsCheck, Match,
-    Node, Return, VarDecl, Variable, While,
+    Node, Return, Spawn, VarDecl, Variable, While,
 )
-from scopes import display_name as shown
+from scopes import BUILTIN_FUNCTION_NAMES, display_name as shown
 from semantic.context import Context
 from semantic.errors import SemanticError
 from semantic.flow import (
     Scopes, always_ends, always_leaves, always_returns, conditions_after, conjuncts, contains_reachable_break,
 )
-from typesys import Type, TypeKind
+from typesys import SCOPE_KINDS, Type, TypeKind
 
 
 _MAIN_PARAMS = ([], [Type.INT, Type(TypeKind.POINTER, element_type=Type.UINT8)])
@@ -149,6 +149,8 @@ class StatementChecker:
             self.analyze_for_in(stmt, return_type)
         elif isinstance(stmt, Defer):
             self.analyze_defer(stmt)
+        elif isinstance(stmt, Spawn):
+            self.analyze_spawn(stmt, None)
         elif isinstance(stmt, Break):
             self.analyze_break(stmt)
         elif isinstance(stmt, Continue):
@@ -163,6 +165,8 @@ class StatementChecker:
 
     def analyze_var_decl(self, stmt: VarDecl) -> None:
         declared_type = self._type(stmt.var_type, stmt)
+        if declared_type.kind in SCOPE_KINDS or isinstance(stmt.init, Spawn):
+            return self._declare_scope_variable(stmt, declared_type)
         missing = self.expressions.without_zero_value(declared_type) if stmt.init is None else None
         if missing is not None:
             # Only a sum with a `none` variant has a zero value (that variant).
@@ -186,6 +190,112 @@ class StatementChecker:
         self.facts.symbols[stmt.nid] = self.symbols.new(stmt.name, 'local', declared_type, stmt)
         self.context.scopes.declare(stmt.name, declared_type, stmt, self.facts.symbols[stmt.nid].id)
 
+    def _declare_scope_variable(self, stmt: VarDecl, declared_type: Type) -> None:
+        """A task, declared with the spawn it is the task of; or a group, declared empty."""
+        if declared_type.kind == TypeKind.GROUP:
+            if stmt.init is not None:
+                raise SemanticError(
+                    f"A group is declared empty, as in `{declared_type} {stmt.name}`, and tasks are spawned into it "
+                    f"(`spawn f() in {stmt.name}`) -- it takes no initializer", stmt.init)
+        elif declared_type.kind != TypeKind.TASK:
+            raise SemanticError(
+                f"A spawn gives a task, which '{stmt.name}' (declared {declared_type}) can't hold -- declare it "
+                f"as a task, as in `task[int] {stmt.name} = spawn f()`", stmt.init)
+        elif not isinstance(stmt.init, Spawn):
+            raise SemanticError(
+                f"A task is declared with the spawn it is the task of, as in `{declared_type} {stmt.name} = "
+                f"spawn f()`", stmt.init or stmt)
+        elif stmt.init.group is not None:
+            raise SemanticError(
+                "A task spawned into a group is the group's, so it is spawned as a statement of its own: "
+                "`spawn f() in g`", stmt.init)
+        else:
+            self.analyze_spawn(stmt.init, declared_type)
+        self.facts.types[stmt.nid] = declared_type
+        self.facts.symbols[stmt.nid] = self.symbols.new(stmt.name, 'local', declared_type, stmt)
+        self.context.scopes.declare(stmt.name, declared_type, stmt, self.facts.symbols[stmt.nid].id)
+
+    def analyze_spawn(self, stmt: Spawn, declared: Optional[Type]) -> None:
+        """`spawn CALL [in g]`, or the spawn a task `declared` (its type) is initialized with. The call is of
+        one of the program's own functions or methods (as `defer`'s, its receiver and arguments are
+        evaluated here); not of a builtin, an extern, or a method with a pointer receiver, which would
+        reach the spawner's memory. What it gives must be what the task or group is of: nothing, for one
+        without a result type, or for a spawn that keeps no task."""
+        call = stmt.call
+        name = self.expressions.calls.callee(call)  # (None for a method)
+        if self.expressions.calls.struct_literal(call) is not None or name in self.decls.enums:
+            raise SemanticError(f"'spawn' takes a call to a function or a method; `{shown(call.name)}(...)` "
+                                f"makes a value", call)
+        if name in BUILTIN_FUNCTION_NAMES or name in self.decls.intrinsic_original_names \
+                or name in self.decls.extern_names:
+            what = "an extern" if name in self.decls.extern_names else "a builtin"
+            raise SemanticError(
+                f"'{shown(name)}' is {what}: only the program's own functions and methods can be spawned", call)
+        result = self.expressions.check_expr(call)  # (an undeclared function is reported here)
+        if name is None:  # a method: its key, and whether its receiver is a pointer
+            name = self.facts.calls[call.nid][0]
+            owner, method = name.rsplit('.', 1)
+            if (owner, method) in self.decls.pointer_receivers:
+                raise SemanticError(
+                    f"Method '{method}' of '{shown(owner)}' has a pointer receiver, so it can't be spawned: "
+                    f"the task would share the receiver with its spawner", call)
+        if stmt.group is not None:
+            if isinstance(stmt.group, Variable):
+                self.context.handed.add(stmt.group.nid)
+            group_type = self.expressions.check_expr(stmt.group)
+            if group_type.kind != TypeKind.GROUP:
+                raise SemanticError(f"'spawn ... in' takes a group to spawn into, got {group_type}", stmt.group)
+            declared = group_type
+        self._check_spawned_parameters(name, call)
+        wanted = declared.element_type if declared is not None else None
+        gives = None if result in (Type.VOID, Type.NEVER) else result
+        if gives == wanted:
+            return
+        if declared is None:
+            raise SemanticError(
+                f"'{shown(call.name)}' gives a value ({result}) that nothing would use -- keep its task "
+                f"(`task[{result}] t = spawn ...`) to wait for it, or spawn it into a group[{result}]", call)
+        if gives is None:
+            raise SemanticError(
+                f"'{shown(call.name)}' gives nothing, so it is spawned as a {declared.kind.name.lower()} without a "
+                f"result type, not a {declared}", call)
+        raise SemanticError(
+            f"'{shown(call.name)}' gives {result}, so it is spawned as a "
+            f"{declared.kind.name.lower()}[{result}], not a {declared}", call)
+
+    def _check_spawned_parameters(self, name: str, call: Call) -> None:
+        """A task's arguments are copied to it, and so far they may hold nothing that points into memory
+        (no slice, dict, or pointer, in any part): what a task has is its own."""
+        param_types = self.decls.functions[name][0]
+        method = call.receiver is not None
+        params = ['the receiver'] * method + [f"parameter {i}" for i in range(1, len(param_types) + 1 - method)]
+        for what, param_type in zip(params, param_types):
+            shared = self._shared_part(param_type, set())
+            if shared is not None:
+                holds = f"a {param_type}" if shared == param_type else f"{param_type}, which holds a {shared}"
+                raise SemanticError(
+                    f"Can't spawn '{shown(call.name)}': its {what} is {holds}, and would share memory with the "
+                    f"spawner -- a task's arguments can't hold a slice, dict, or pointer yet", call)
+
+    def _shared_part(self, t: Type, seen: set) -> Optional[Type]:
+        """The part of `t` that would be shared if a value of it were copied (a slice, dict, pointer,
+        task, or group), or None."""
+        if t.kind in (TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
+            return t
+        if t.kind == TypeKind.ARRAY:
+            return self._shared_part(t.element_type, seen)
+        parts = []
+        if t.kind == TypeKind.STRUCT and t.struct_name not in seen:
+            seen.add(t.struct_name)
+            parts = list(self.decls.structs[t.struct_name].fields.values())
+        if t.kind == TypeKind.SUM:
+            parts = self.decls.sum_types[t.sum_type_name].variants
+        for part in parts:
+            shared = self._shared_part(part, seen)
+            if shared is not None:
+                return shared
+        return None
+
     def _what_gives(self, expr: Node) -> str:
         """Checked `expr` as the subject of a sentence about its value: a call by what it calls."""
         if self.expressions.calls.struct_literal(expr) is not None:
@@ -198,6 +308,9 @@ class StatementChecker:
         """`target = value` or `target op= value`, to a name, field, element, or pointee; `_ = value`
         evaluates the value and throws it away."""
         target = stmt.target
+        if isinstance(stmt.value, Spawn):
+            raise SemanticError("A spawn gives a task, which is declared with it, as in `task t = spawn f()` -- a "
+                                "task can't be assigned", stmt.value)
         if isinstance(target, Variable) and target.name == '_':
             if stmt.op is not None:
                 raise SemanticError(f"`_ {stmt.op.symbol()}= ...` has nothing to work on: `_ = value` only throws a "
@@ -213,6 +326,11 @@ class StatementChecker:
             target_type = self.symbols[decl_id].type if decl_id is not None \
                 else self.expressions.lookup(target.name, stmt)
             what = f"to '{target.name}' (declared {target_type})"
+            if target_type.kind in SCOPE_KINDS:
+                kind = target_type.kind.name.lower()
+                raise SemanticError(
+                    f"'{target.name}' is a {kind} ({target_type}), which can't be assigned: a {kind} is the one it "
+                    f"was declared as", stmt)
         elif isinstance(target, Index):
             target_type = self.expressions.check_indexable_and_index(target.array, target.index)
             what = f"to an array element of type {target_type}"
@@ -443,6 +561,9 @@ class StatementChecker:
     def analyze_for(self, stmt: For, return_type: Type) -> None:
         """`for init; cond; increment:`; one scope spans all clauses."""
         self.context.scopes.push()
+        if isinstance(stmt.init, VarDecl) and self._type(stmt.init.var_type, stmt.init).kind in SCOPE_KINDS:
+            raise SemanticError("A for-loop's init clause can't declare a task or a group: declare it before the "
+                                "loop, or in its body", stmt.init)
         self.analyze_statement(stmt.init, return_type)
         self.context.scopes.forget_assigned_in([stmt.body, stmt.increment])
         condition_type = self.expressions.check_expr(stmt.condition)

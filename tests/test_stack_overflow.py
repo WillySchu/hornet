@@ -1,7 +1,8 @@
 """Running out of stack is a panic: the runtime catches the fault, says `panic: stack overflow in
-'f'`, and ends the program as any panic does. (No source position: the fault doesn't say where the
-program was. The function is the program's own that was running, found from a table of its
-functions that the compiler writes.) Any other bad memory access is left to crash as before."""
+'f'` (and in a task, which task), and ends the program as any panic does. (No source position: the
+fault doesn't say where the program was. The function is the program's own that was running, found
+from a table of its functions that the compiler writes.) Any other bad memory access is left to crash
+as before."""
 
 import os
 import signal
@@ -91,6 +92,22 @@ def test_a_runaway_recursion_panics(source, functions, target, monkeypatch):
     assert (result.returncode, result.stdout) == (-signal.SIGABRT, "before\n")
     # Rosetta 2 can't always hand the fault to the program it is translating: when the stack runs out
     # on certain instructions it stops with an error of its own. The program still ends as aborted.
+    assert result.stderr in said or (under_rosetta(target) and result.stderr.startswith("rosetta error: "))
+
+
+@GCC_SKIP
+@each_e2e_target
+@pytest.mark.parametrize('source,functions', RUNAWAY.values(), ids=RUNAWAY.keys())
+def test_a_runaway_recursion_in_a_task_panics_and_says_which(source, functions, target, monkeypatch):
+    # The same, in a task: on a stack of its own, which is said with where the task was spawned.
+    head, call = source.rsplit("    return ", 1)
+    source = head + f"    task[int] t = spawn {call}    return wait(t)\n"
+    line = source.count("\n") - 1
+    if os.environ.get('HORNET_GC_STRESS'):
+        monkeypatch.setenv('HORNET_GC_STRESS', '1000')
+    result = build_and_run(source, target)
+    said = {f"panic: stack overflow in '{function}' (in a task spawned at p.ht:{line}:19)\n" for function in functions}
+    assert (result.returncode, result.stdout) == (-signal.SIGABRT, "before\n")
     assert result.stderr in said or (under_rosetta(target) and result.stderr.startswith("rosetta error: "))
 
 

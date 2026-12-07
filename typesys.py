@@ -22,16 +22,19 @@ class TypeKind(Enum):
     VOID = auto()
     NEVER = auto()
     NONE = auto()
+    TASK = auto()
+    GROUP = auto()
 
 
 @dataclass(frozen=True)
 class Type:
     """A type. Scalars use kind alone; ARRAY/SLICE/POINTER use element_type (ARRAY also size);
-    DICT uses key_type and element_type (value); STRUCT/SUM/ENUM are nominal by name.
+    DICT uses key_type and element_type (value); STRUCT/SUM/ENUM are nominal by name. TASK and GROUP
+    (the scope types) use element_type for their result, None when untyped.
     Frozen for structural equality and hashing.
     """
     kind: TypeKind
-    element_type: Optional['Type'] = None  # ARRAY/SLICE/POINTER pointee; DICT value
+    element_type: Optional['Type'] = None  # ARRAY/SLICE/POINTER pointee; DICT value; TASK/GROUP result
     size: Optional[int] = None  # ARRAY only
     struct_name: Optional[str] = None  # STRUCT only
     sum_type_name: Optional[str] = None  # SUM only
@@ -53,6 +56,8 @@ class Type:
             return f"*{self.element_type}"
         if self.kind == TypeKind.DICT:
             return f"dict[{self.key_type}]{self.element_type}"
+        if self.kind in SCOPE_KINDS and self.element_type is not None:
+            return f"{self.kind.name.lower()}[{self.element_type}]"
         return self.kind.name.lower()
 
 
@@ -68,6 +73,10 @@ Type.STR = Type(TypeKind.STR)
 Type.VOID = Type(TypeKind.VOID)
 Type.NEVER = Type(TypeKind.NEVER)
 Type.NONE = Type(TypeKind.NONE)
+
+# A task or a group: a reference to the runtime's record of it, which never leaves the block it is
+# declared in (so is never a field, an element, or a result).
+SCOPE_KINDS = (TypeKind.TASK, TypeKind.GROUP)
 
 INTEGER_TYPES = {Type.INT, Type.INT8, Type.UINT8, Type.INT64, Type.INT32}
 BYTE_SLICE = Type(TypeKind.SLICE, element_type=Type.UINT8)  # `[]byte`
@@ -137,7 +146,7 @@ def holds_pointers(t: Type, structs: dict[str, StructInfo], sum_types: dict) -> 
     something that has one of those in it (a sum, in any of its variants, whichever it holds). Memory
     that holds none is allocated as such (`_atomic`), so that a collector need not look through it.
     (What a str or a slice points to is another matter: a str's bytes, a []int's elements hold none.)"""
-    if t.kind in (TypeKind.STR, TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER):
+    if t.kind in (TypeKind.STR, TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
         return True
     if t.kind == TypeKind.ARRAY:
         return holds_pointers(t.element_type, structs, sum_types)
@@ -194,14 +203,14 @@ def type_byte_width(t: Type, structs: dict[str, StructInfo], sum_types: dict) ->
         return 8  # pointer
     if t.kind == TypeKind.NONE:
         return 0  # a sum type's `none` variant: the tag alone
-    if t.kind == TypeKind.DICT:
-        return 8  # a pointer to the shared header: copies alias
+    if t.kind == TypeKind.DICT or t.kind in SCOPE_KINDS:
+        return 8  # a pointer to the shared header (a dict's: copies alias) or to the runtime's record
     return 4  # INT32, BOOL, ENUM
 
 
 def is_wide_type(t: Type) -> bool:
-    """Whether `t` needs 8-byte moves (int, pointer)."""
-    return t == Type.INT or t.kind == TypeKind.POINTER
+    """Whether `t` needs 8-byte moves (int, pointer, a task or group's record)."""
+    return t == Type.INT or t.kind == TypeKind.POINTER or t.kind in SCOPE_KINDS
 
 
 def leaf_type(t: Type) -> Type:

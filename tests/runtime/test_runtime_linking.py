@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from build import RUNTIME_CFLAGS, c_compiler, executable_name, link_flags, runtime_objects, runtime_sources
+from build import c_compiler, executable_name, link_flags, runtime_cflags, runtime_objects, runtime_sources
 from tests.targets import each_runnable_target, run_binary
 
 RUNTIME_DIR = Path(__file__).resolve().parent.parent.parent / "runtime"
@@ -46,7 +46,7 @@ def test_runtime_and_caller_link_and_run_correctly(target):
 def test_each_runtime_file_compiles_without_a_warning(target):
     for source in runtime_sources(target):
         result = subprocess.run(
-            [*c_compiler(target), *RUNTIME_CFLAGS, "-c", "-Wall", "-Wextra", "-Wpedantic", str(source), "-o",
+            [*c_compiler(target), *runtime_cflags(target), "-c", "-Wall", "-Wextra", "-Wpedantic", str(source), "-o",
              os.devnull],
             capture_output=True, text=True)
         assert (result.returncode, result.stderr) == (0, ""), source.name
@@ -96,8 +96,12 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_format_text",
         "hornet_format_value",
         "hornet_get_env",
+        "hornet_group_join",
+        "hornet_group_new",
+        "hornet_group_wait",
         "hornet_hash_bytes",
         "hornet_is_terminal",
+        "hornet_join",
         "hornet_make_dirs",
         "hornet_make_temp_dir",
         "hornet_net_error",
@@ -123,6 +127,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_rename",
         "hornet_slice_grow",
         "hornet_slice_grow_atomic",
+        "hornet_spawn",
         "hornet_monotonic_ms",
         "hornet_system_error",
         "hornet_tcp_accept",

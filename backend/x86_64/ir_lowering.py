@@ -54,6 +54,7 @@ from backend.x86_64.assembly_ast import (
     Label,
     LeaQ,
     LeaQFrameSlot,
+    LeaQSymbol,
     Memory,
     Mov,
     MovQ,
@@ -69,6 +70,7 @@ from ir.ir import (
     IRCast,
     IRConst,
     IRCopy,
+    IRFunctionAddress,
     IRJump,
     IRLabel,
     IRLoad,
@@ -425,7 +427,7 @@ class InstructionSelector:
         if isinstance(instr, IRStaticDataAddress):
             d = self._loc(instr.dst, 8)
             if isinstance(d, Register):
-                return [LeaQ(label=instr.label, dst=d)]
+                return [(LeaQSymbol if isinstance(instr, IRFunctionAddress) else LeaQ)(label=instr.label, dst=d)]
         return None
 
     def _fused_compare_branch(self, instructions: list, i: int, use_sites: dict):
@@ -654,7 +656,8 @@ class InstructionSelector:
                 out.append(LeaQFrameSlot(slot=instr.slot, dst=Register('rax')))
                 out.extend(self._gen_write_temp_from(Register('eax'), instr.dst))
             elif isinstance(instr, IRStaticDataAddress):
-                out.append(LeaQ(label=instr.label, dst=Register('rax')))
+                lea = LeaQSymbol if isinstance(instr, IRFunctionAddress) else LeaQ
+                out.append(lea(label=instr.label, dst=Register('rax')))
                 out.extend(self._gen_write_temp_from(Register('eax'), instr.dst))
             elif isinstance(instr, IRCopy):
                 # %rdx/%rcx: both addresses live at once (the copy itself uses %rax)

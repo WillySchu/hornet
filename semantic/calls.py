@@ -1,8 +1,8 @@
 """Calls: everything written `name(...)` or `value.name(...)`.
 
 That is a call to a function, an extern, or a method; a builtin (`print`, `len`, `append`, `del`,
-`bytes`, `panic`, `format`); the conversion of an integer to an enum; or a struct literal, which is
-told from a call only by what its name refers to.
+`bytes`, `panic`, `format`, `wait`); the conversion of an integer to an enum; or a struct literal,
+which is told from a call only by what its name refers to.
 
 A call's arguments are expressions, so CallChecker is one part of the expression checker and calls
 back into the rest of it (Checker, below) for them. It keeps no state of its own."""
@@ -13,13 +13,14 @@ from ops import UnaryOp
 from parser import ArrayLiteral, Call, Field, Index, Node, Spread, Unary, Variable
 from scopes import display_name as shown
 from semantic.errors import SemanticError
-from typesys import BYTE_SLICE, INTEGER_TYPES, StructInfo, Type, TypeKind
+from typesys import BYTE_SLICE, INTEGER_TYPES, SCOPE_KINDS, StructInfo, Type, TypeKind
 import typed_ast as typed
 
 
 class Checker(Protocol):
     """What CallChecker needs of the expression checker it is part of."""
     scope: object  # the scope of the file being checked (scopes.py)
+    context: object  # where checking is (semantic/context.py)
 
     def check_expr(self, expr: Node) -> Type: ...
 
@@ -56,7 +57,7 @@ class CallChecker:
         self.constants = constants
         self.module_set = module_set
 
-    def _callee(self, expr: Call) -> Optional[str]:
+    def callee(self, expr: Call) -> Optional[str]:
         """The key a call's name refers to (a function, struct, extern, or intrinsic), resolving
         `alias.name(...)`; the name as written if it names nothing at top level (a builtin, or
         undeclared); None for a method call."""
@@ -69,7 +70,7 @@ class CallChecker:
     def struct_literal(self, expr: Node) -> Optional[str]:
         """The struct's key if `expr` is a struct literal."""
         if isinstance(expr, Call):
-            name = self._callee(expr)
+            name = self.callee(expr)
             if name in self.decls.structs:
                 return name
         return None
@@ -80,7 +81,7 @@ class CallChecker:
             self.facts.calls[expr.nid] = (name, list(expr.args))
 
     def check_call(self, expr: Call) -> Type:
-        name = self._callee(expr)
+        name = self.callee(expr)
         if name is None:
             # Receiver present (and not a module) means method call, checked first.
             return self._check_method_call(expr)
@@ -120,6 +121,8 @@ class CallChecker:
             return self.check_panic_call(expr)
         if name == 'format':
             return self.check_format_call(expr)
+        if name == 'wait':
+            return self.check_wait_call(expr)
         if name in self.decls.enums:
             return self.check_enum_conversion(expr, name)
         visible = expr.nid in self.module_set.qualified or self.checker.scope.resolve(expr.name) is not None
@@ -232,6 +235,8 @@ class CallChecker:
         return args[:fixed] + [ArrayLiteral(elements=packed, line=at.line, col=at.col, file=at.file)]
 
     def _check_arg(self, arg: Node, expected_type: Type, i: int, to: str) -> None:
+        if expected_type.kind in SCOPE_KINDS and isinstance(arg, Variable):
+            self.checker.context.handed.add(arg.nid)  # (a task or group is passed along, where it is taken)
         actual_type = self.checker.check_value_flowing_into_allowing_struct_literal(arg, expected_type)
         if not self.checker.types_compatible(actual_type, expected_type):
             raise SemanticError(
@@ -253,6 +258,24 @@ class CallChecker:
                 expr.args[0],
             )
         return Type.VOID
+
+    def check_wait_call(self, expr: Call) -> Type:
+        """`wait(t)`: when the task is done, what its function returned (nothing, for a `task`). `wait(g)`:
+        when every task spawned into the group so far is done, their results in the order they were
+        spawned (nothing, for a `group`)."""
+        if len(expr.args) != 1 or isinstance(expr.args[0], Spread):
+            raise SemanticError(f"'wait' takes one task or group, got {len(expr.args)} argument(s)", expr)
+        waited = expr.args[0]
+        if isinstance(waited, Variable):
+            self.checker.context.handed.add(waited.nid)
+        waited_type = self.checker.check_expr(waited)
+        if waited_type.kind not in SCOPE_KINDS:
+            raise SemanticError(f"'wait' takes a task or a group, got {waited_type}", waited)
+        if waited_type.element_type is None:
+            return Type.VOID
+        if waited_type.kind == TypeKind.TASK:
+            return waited_type.element_type
+        return Type(TypeKind.SLICE, element_type=waited_type.element_type)
 
     def check_panic_call(self, expr: Call) -> Type:
         """`panic(message)`: report a str with the call's position and abort."""
