@@ -10,11 +10,11 @@ from ops import UnaryOp, BinaryOp
 __all__ = [
     'Node', 'Constant', 'BoolLiteral', 'NoneLiteral', 'StringLiteral', 'ByteLiteral', 'Variable', 'ArrayLiteral',
     'DictLiteral', 'Index', 'SliceLiteral', 'Slice', 'Call', 'Spread', 'Unary', 'Cast', 'Binary', 'Return',
-    'ArrayTypeExpr', 'SliceTypeExpr', 'PointerTypeExpr', 'DictTypeExpr', 'ScopeTypeExpr', 'QualifiedTypeExpr',
-    'VarDecl', 'Assign', 'Field', 'StructField', 'MethodDef', 'StructDef', 'ExprStmt', 'IsCheck', 'If', 'Match',
-    'While', 'For', 'ForIn', 'Defer', 'Spawn', 'Break', 'Continue', 'Param', 'Function', 'ExternFunctionDecl',
-    'IntrinsicDecl', 'ConstDecl', 'EnumMember', 'EnumDef', 'TypeAlias', 'SumTypeDef', 'ImportDecl', 'FromImportDecl',
-    'Program', 'stamp_file',
+    'ArrayTypeExpr', 'SliceTypeExpr', 'PointerTypeExpr', 'DictTypeExpr', 'ScopeTypeExpr', 'ChanTypeExpr', 'MakeChan',
+    'QualifiedTypeExpr', 'VarDecl', 'Assign', 'Field', 'StructField', 'MethodDef', 'StructDef', 'ExprStmt', 'IsCheck',
+    'If', 'Match', 'While', 'For', 'ForIn', 'Defer', 'Spawn', 'SelectArm', 'Select', 'Break', 'Continue', 'Param',
+    'Function', 'ExternFunctionDecl', 'IntrinsicDecl', 'ConstDecl', 'EnumMember', 'EnumDef', 'TypeAlias',
+    'SumTypeDef', 'ImportDecl', 'FromImportDecl', 'Program', 'stamp_file',
 ]
 
 _PRETTY_MAX_WIDTH = 88
@@ -253,6 +253,19 @@ class ScopeTypeExpr(Node):
 
 
 @dataclass
+class ChanTypeExpr(Node):
+    """`chan[T]`."""
+    element_type: Any
+
+
+@dataclass
+class MakeChan(Node):
+    """`chan[T](n)`: a new channel with room for n values."""
+    chan_type: ChanTypeExpr
+    capacity: Node
+
+
+@dataclass
 class QualifiedTypeExpr(Node):
     """`module.Name`; semantic analysis resolves it to the declaration's key (scopes.py)."""
     module: str
@@ -384,6 +397,24 @@ class Spawn(Node):
     """`spawn CALL [in GROUP]`: the call, run as a task of its own. A statement, or a task's initializer."""
     call: Node
     group: Optional[Node] = None
+
+
+@dataclass
+class SelectArm(Node):
+    """A `select`'s arm: `recv(c) [as NAME]:` (kind 'recv') or `send(c, v):` (kind 'send'), and its body."""
+    kind: str
+    channel: Node
+    value: Optional[Node]
+    binding: Optional[str]
+    body: List[Node]
+
+
+@dataclass
+class Select(Node):
+    """`select:`: the first of its arms that can go ahead, waiting until one can (unless there is an
+    `else`, taken if none can now)."""
+    arms: List[SelectArm]
+    else_body: Optional[List[Node]] = None
 
 
 @dataclass

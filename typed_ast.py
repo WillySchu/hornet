@@ -432,6 +432,31 @@ class Join(Expr):
     value: Expr
 
 
+@dataclass(frozen=True)
+class MakeChan(Expr):
+    """A new channel (its type), with room for `capacity` values."""
+    capacity: Expr
+
+
+@dataclass(frozen=True)
+class Send(Expr):
+    """`send(channel, value)` (VOID)."""
+    channel: Expr
+    value: Expr
+
+
+@dataclass(frozen=True)
+class Recv(Expr):
+    """`recv(channel)`: a value, or `closed` (its type a sum of the element's variants, then `closed`)."""
+    channel: Expr
+
+
+@dataclass(frozen=True)
+class Close(Expr):
+    """`close(channel)` (VOID)."""
+    channel: Expr
+
+
 # -- statements
 
 @dataclass(frozen=True)
@@ -482,6 +507,26 @@ class Match(Stmt):
 
 
 @dataclass(frozen=True)
+class SelectArm(Stmt):
+    """One of a Select's: `recv(channel)` ('recv', what is received, of type `received`, bound to `symbol`
+    if there is one) or `send(channel, value)` ('send'), and the body run if it is taken."""
+    kind: str
+    channel: Expr
+    value: Optional[Expr]
+    received: Optional[Type]
+    symbol: Optional[Any]
+    body: tuple
+
+
+@dataclass(frozen=True)
+class Select(Stmt):
+    """The first of `arms` that can go ahead (in an order chosen at random), waiting until one can, or
+    `else_body` if there is one and none can now."""
+    arms: tuple
+    else_body: Optional[tuple]
+
+
+@dataclass(frozen=True)
 class While(Stmt):
     cond: Expr
     body: tuple
@@ -498,7 +543,7 @@ class For(Stmt):
 
 @dataclass(frozen=True)
 class ForIn(Stmt):
-    """`for ... in` over an array, slice, str, or dict (`kind`); bindings are fresh each iteration."""
+    """`for ... in` over an array, slice, str, dict, or channel (`kind`); bindings are fresh each iteration."""
     kind: str
     iterable: Expr
     bindings: tuple  # of Symbol

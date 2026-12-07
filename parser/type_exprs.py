@@ -1,4 +1,5 @@
-"""Types as they are written: `int`, `[3]T`, `[]T`, `*T`, `dict[K]V`, `task[T]`, `group[T]`, a name, `alias.Name`.
+"""Types as they are written: `int`, `[3]T`, `[]T`, `*T`, `dict[K]V`, `task[T]`, `group[T]`, `chan[T]`, a name,
+`alias.Name`.
 
 An array's size may be an expression, and an expression may hold a type (a typed literal, an `is`
 check), so this module and expressions.py need each other: each imports the other whole and calls
@@ -10,7 +11,7 @@ from lexer import TokenType, describe_token
 from parser import expressions
 from parser.errors import ParseError
 from parser.nodes import (
-    ArrayTypeExpr, DictTypeExpr, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr, SliceTypeExpr,
+    ArrayTypeExpr, ChanTypeExpr, DictTypeExpr, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr, SliceTypeExpr,
 )
 from parser.stream import TokenStream
 
@@ -29,7 +30,8 @@ def check_starts_with_return_type(p: TokenStream) -> bool:
         TokenType.STAR,
         TokenType.DICT,
         TokenType.TASK,
-        TokenType.GROUP
+        TokenType.GROUP,
+        TokenType.CHAN
     ) or (
             p.check(TokenType.IDENTIFIER) and p.peek(1).type == TokenType.IDENTIFIER
     ) or (
@@ -46,6 +48,12 @@ def parse_return_type(p: TokenStream):
 
 
 def parse_type(p: TokenStream) -> Union[str, ArrayTypeExpr, SliceTypeExpr, PointerTypeExpr, DictTypeExpr]:
+    if p.check(TokenType.CHAN):
+        tok = p.advance()
+        p.expect(TokenType.OPEN_BRACKET, "Expected '[' after 'chan': a channel's type is written `chan[T]`")
+        element_type = p.advance().val if p.check(TokenType.NONE) else parse_type(p)  # (`chan[none]` signals)
+        p.expect(TokenType.CLOSE_BRACKET, "Expected ']' after a channel's element type")
+        return ChanTypeExpr(element_type=element_type, line=tok.line, col=tok.col)
     if p.check(TokenType.TASK, TokenType.GROUP):
         tok = p.advance()
         result_type = None
@@ -120,8 +128,9 @@ def parse_type(p: TokenStream) -> Union[str, ArrayTypeExpr, SliceTypeExpr, Point
 def parse_qualifiable_type_name(
         p: TokenStream,
         expected_message: str) -> Union[str, QualifiedTypeExpr, ArrayTypeExpr, SliceTypeExpr, PointerTypeExpr]:
-    """A possibly qualified type name, builtin type keyword, `none`, or array/slice/pointer/dict type."""
-    if p.check(TokenType.STAR, TokenType.OPEN_BRACKET, TokenType.DICT, TokenType.TASK, TokenType.GROUP):
+    """A possibly qualified type name, builtin type keyword, `none`, `closed`, or array/slice/pointer/dict type."""
+    if p.check(TokenType.STAR, TokenType.OPEN_BRACKET, TokenType.DICT, TokenType.TASK, TokenType.GROUP,
+               TokenType.CHAN):
         return parse_type(p)
     if p.check(
             TokenType.INT,
@@ -131,8 +140,9 @@ def parse_qualifiable_type_name(
             TokenType.INT32,
             TokenType.BOOL,
             TokenType.STR,
-            TokenType.NONE
-    ):  # `none`: a sum type's payload-free variant
+            TokenType.NONE,
+            TokenType.CLOSED
+    ):  # `none`, `closed`: a sum type's payload-free variants
         return p.advance().val
     name_tok = p.expect(TokenType.IDENTIFIER, f"Expected {expected_message}")
     if p.check(TokenType.DOT):

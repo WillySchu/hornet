@@ -123,10 +123,17 @@ class TypedTreeBuilder:
         if isinstance(s, syntax.ForIn):
             iterable = self.expr(s.iterable)
             kind = {TypeKind.ARRAY: 'array', TypeKind.SLICE: 'slice', TypeKind.STR: 'str',
-                    TypeKind.DICT: 'dict'}[iterable.type.kind]
-            return [typed.ForIn(kind, iterable, tuple(self.facts.for_symbols[s.nid]), self.block(s.body))]
+                    TypeKind.DICT: 'dict', TypeKind.CHAN: 'chan'}[iterable.type.kind]
+            return [self._at(typed.ForIn(kind, iterable, tuple(self.facts.for_symbols[s.nid]), self.block(s.body)), s)]
         if isinstance(s, syntax.Defer):
             return self.defer(s)
+        if isinstance(s, syntax.Select):
+            arms = tuple(self._at(typed.SelectArm(
+                arm.kind, self.expr(arm.channel),
+                None if arm.value is None else self.convert(arm.value, self.ty(arm.channel).element_type),
+                self.facts.types.get(arm.nid), self.facts.symbols.get(arm.nid), self.block(arm.body)), arm)
+                for arm in s.arms)
+            return [self._at(typed.Select(arms, None if s.else_body is None else self.block(s.else_body)), s)]
         if isinstance(s, syntax.Spawn) and s.group is not None:
             group = self.expr(s.group)
             return [typed.ExprStmt(self._at(self.spawn(s, Type.VOID, group), s))]
@@ -163,7 +170,7 @@ class TypedTreeBuilder:
         symbol = self.facts.symbols[s.nid]
         if symbol.type.kind in (TypeKind.TASK, TypeKind.GROUP):
             return self.joined(symbol, s)
-        init = self.zero(symbol.type) if s.init is None else self.convert(s.init, symbol.type)
+        init = self._at(self.zero(symbol.type), s) if s.init is None else self.convert(s.init, symbol.type)
         return [typed.Declare(symbol, init)]
 
     def joined(self, symbol, s) -> list:
@@ -235,6 +242,8 @@ class TypedTreeBuilder:
     def zero(self, type_: Type) -> typed.Expr:
         if type_.kind == TypeKind.DICT:
             return typed.NewEmptyDict(type_)
+        if type_.kind == TypeKind.CHAN:  # a new one, unbuffered
+            return typed.MakeChan(type_, typed.IntLit(Type.INT, 0))
         if type_.kind == TypeKind.SLICE:
             return typed.EmptySlice(type_)
         return typed.ZeroValue(type_)
@@ -251,6 +260,8 @@ class TypedTreeBuilder:
                 return typed.NoneLit(target)
             if target.kind == TypeKind.SUM:
                 return typed.WidenToSum(target, typed.NoneLit(Type.NONE))
+            if target == Type.NONE:  # sent on a `chan[none]`
+                return typed.NoneLit(Type.NONE)
             raise ElaborationError(f"`none` flowing into {target}")
         if (target.kind == TypeKind.SLICE and isinstance(e, syntax.ArrayLiteral) and e.type_expr is None):
             elements = tuple(self.convert(x, target.element_type) for x in e.elements)
@@ -303,6 +314,8 @@ class TypedTreeBuilder:
         if isinstance(e, syntax.ArrayLiteral):
             array_type = self.ty(e)
             return typed.ArrayLiteral(array_type, tuple(self.convert(x, array_type.element_type) for x in e.elements))
+        if isinstance(e, syntax.MakeChan):
+            return typed.MakeChan(self.ty(e), self.convert(e.capacity, Type.INT))
         if isinstance(e, syntax.DictLiteral):
             d = self.ty(e)
             return typed.DictLiteral(d, tuple((self.convert(k, d.key_type), self.convert(v, d.element_type))
@@ -417,6 +430,12 @@ class TypedTreeBuilder:
             return typed.Panic(Type.NEVER, self.expr(args[0]))
         if name == 'wait':
             return typed.Wait(self.ty(e), self.expr(args[0]))
+        if name == 'send':
+            return typed.Send(Type.VOID, self.expr(args[0]), self.convert(args[1], self.ty(args[0]).element_type))
+        if name == 'recv':
+            return typed.Recv(self.ty(e), self.expr(args[0]))
+        if name == 'close':
+            return typed.Close(Type.VOID, self.expr(args[0]))
         if name == 'format':
             template = self.facts.formats[e.nid]
             if len(args) == 1:  # nothing to fill in: the text itself
@@ -431,7 +450,7 @@ class TypedTreeBuilder:
             field_types = self.structs[name].fields
             if e.kwargs is not None:
                 given = dict(e.kwargs)
-                values = tuple(self.convert(given[f], ft) if f in given else self.zero(ft)
+                values = tuple(self.convert(given[f], ft) if f in given else self._at(self.zero(ft), e)
                                for f, ft in field_types.items())
             else:
                 values = tuple(self.convert(a, ft) for a, ft in zip(args, field_types.values()))

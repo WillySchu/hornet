@@ -83,7 +83,7 @@ def literal_on_heap(node, heap: set, structs: dict[str, StructInfo], sum_types: 
 
 
 _NO_POINTERS = (t.IntLit, t.EnumMember, t.BoolLit, t.StrLit, t.NoneLit, t.ZeroValue, t.NewEmptyDict, t.EmptySlice,
-                t.NewGroup)
+                t.NewGroup, t.MakeChan)
 _OPERATORS = (t.Unary, t.Binary, t.StrConcat, t.StrCompare, t.TagTest, t.Len, t.DictContains, t.ElementContains,
               t.StrIndex, t.Print, t.Panic, t.DictDelete, t.EnumFromInt, t.EnumContains, t.EnumName, t.Format)
 
@@ -272,9 +272,9 @@ class EscapeAnalyzer:
             return {EXT}
         if isinstance(e, t.Call):
             return self._call(e)
-        if isinstance(e, (t.Spawn, t.Wait, t.Join)):
-            # The runtime's: a spawn's arguments are copied to its task, and what a task or group gives is its
-            # tasks' (so held elsewhere, as far as this frame goes).
+        if isinstance(e, (t.Spawn, t.Wait, t.Join, t.Send, t.Recv, t.Close)):
+            # The runtime's: a spawn's arguments are copied to its task, as a sent value is to the channel, and
+            # what a task, a group, or a receive gives is from elsewhere (so held there, as far as this frame goes).
             for child in _children(e):
                 self._escape(self.vals(child))
             return {EXT}
@@ -334,10 +334,17 @@ class EscapeAnalyzer:
             self.walk_statement(s.step)
         elif isinstance(s, t.ForIn):
             it = self.vals(s.iterable)
-            elems = it if s.kind == 'array' else self._contents(it)
+            elems = it if s.kind == 'array' else {EXT} if s.kind == 'chan' else self._contents(it)
             for symbol in s.bindings:
                 self._add(symbol.id, elems)
             self.walk_statements(s.body)
+        elif isinstance(s, t.Select):  # an arm's operands as a send's or a receive's, and its name as what it gave
+            for arm in s.arms:
+                self.vals(t.Send(Type.VOID, arm.channel, arm.value) if arm.kind == 'send' else arm.channel)
+                if arm.symbol is not None:
+                    self._add(arm.symbol.id, {EXT})
+                self.walk_statements(arm.body)
+            self.walk_statements(s.else_body)
         elif isinstance(s, t.ForMembers):  # (a member is no pointer, and holds none)
             self.walk_statements(s.body)
         elif isinstance(s, (t.Break, t.Continue)):

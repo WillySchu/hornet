@@ -96,6 +96,9 @@ class TokenType(Enum):
     SPAWN = auto()
     TASK = auto()
     GROUP = auto()
+    CHAN = auto()
+    SELECT = auto()
+    CLOSED = auto()
 
     NEWLINE = auto()
     INDENT = auto()
@@ -184,6 +187,9 @@ class Lexer:
             'spawn': TokenType.SPAWN,
             'task': TokenType.TASK,
             'group': TokenType.GROUP,
+            'chan': TokenType.CHAN,
+            'select': TokenType.SELECT,
+            'closed': TokenType.CLOSED,
         }
 
         self.rules = [

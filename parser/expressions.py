@@ -14,8 +14,8 @@ from parser import type_exprs
 from parser.errors import ParseError
 from parser.nodes import (
     ArrayLiteral, ArrayTypeExpr, Binary, BoolLiteral, ByteLiteral, Call, Cast, Constant, DictLiteral, DictTypeExpr,
-    Field, Index, IsCheck, Node, NoneLiteral, Slice, SliceLiteral, SliceTypeExpr, Spread, StringLiteral, Unary,
-    Variable,
+    Field, Index, IsCheck, MakeChan, Node, NoneLiteral, Slice, SliceLiteral, SliceTypeExpr, Spread, StringLiteral,
+    Unary, Variable,
 )
 from parser.stream import TokenStream
 
@@ -100,6 +100,7 @@ _TYPE_START_TOKENS = (
     TokenType.IDENTIFIER,
     TokenType.STAR,
     TokenType.DICT,
+    TokenType.CHAN,
 )
 
 
@@ -295,6 +296,14 @@ def parse_primary(p: TokenStream) -> Node:
     if p.check(TokenType.DICT):
         parsed_type = type_exprs.parse_type(p)
         return parse_dict_literal(p, parsed_type)
+    if p.check(TokenType.CHAN):  # `chan[T](n)`
+        tok = p.current()
+        chan_type = type_exprs.parse_type(p)
+        p.expect(TokenType.OPEN_PAREN, "Expected '(' after a channel's type: a new one is `chan[T](n)`, with room "
+                                       "for n values")
+        capacity = parse_expression(p)
+        p.expect(TokenType.CLOSE_PAREN, "Expected ')' after a channel's capacity")
+        return MakeChan(chan_type=chan_type, capacity=capacity, line=tok.line, col=tok.col)
     if _looks_like_typed_literal(p):
         could_be_multiplication = p.pos in p.could_be_multiplication
         try:

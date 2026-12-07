@@ -97,15 +97,25 @@ static void hornet_name_task(const struct hornet_task *task) {
 
 // Nothing is ready, and so nothing ever will be: each task that isn't done, and what it waits for.
 static void hornet_all_blocked(void) {
+    static const char *const doing[] = {"", "sending", "receiving", "in the select"};
+    static const char *const channel[] = {"", " on the channel made at ", " from the channel made at ", ""};
     fflush(stdout);
     fputs("panic: all tasks are blocked\n", stderr);
     for (int64_t i = 0; i < hornet_live_count; i++) {
         const struct hornet_task *task = hornet_live[i];
         fputs("  ", stderr);
         hornet_name_task(task);
-        if (task->waiting_for != NULL) {
+        if (task->blocked == 0 && task->waiting_for != NULL) {
             fputs(", waiting for ", stderr);
             hornet_name_task(task->waiting_for);
+        } else if (task->blocked != 0) {
+            fprintf(stderr, ", %s", doing[task->blocked]);
+            if (task->blocked_at[0] != '\0') {
+                fprintf(stderr, " at %s", task->blocked_at);
+            }
+            if (task->channel_made != NULL && task->channel_made[0] != '\0') {
+                fprintf(stderr, "%s%s", channel[task->blocked], task->channel_made);
+            }
         }
         fputc('\n', stderr);
     }
@@ -154,6 +164,47 @@ static void hornet_group_add(struct hornet_group *group, struct hornet_task *tas
     task->group = group;
     task->group_index = group->count;
     group->tasks[group->count++] = task;
+}
+
+// For chan.c; this file's own calls inline it.
+void hornet__ready(struct hornet_task *task) {
+    hornet_ready(task);
+}
+
+struct hornet_task *hornet__running_task(void) {
+    if (hornet_running == NULL) {
+        hornet_start_tasks();
+    }
+    return hornet_running;
+}
+
+void hornet__park(int blocked, const char *at, const char *made) {
+    struct hornet_task *self = hornet__running_task();
+    self->blocked = blocked;
+    self->blocked_at = at;
+    self->channel_made = made;
+    self->state = HORNET_TASK_PARKED;
+    hornet_run_next();
+    self->blocked = 0;
+    self->blocked_at = NULL;  // (waiting_for, too)
+}
+
+int64_t hornet_time_ms(void);
+int64_t hornet_monotonic_ms(void);
+
+uint64_t hornet__random(void) {
+    static uint64_t state;
+    if (state == 0) {
+        const char *seed = getenv("HORNET_SCHED_SEED");
+        state = seed != NULL ? strtoull(seed, NULL, 10)
+                             : (uint64_t)hornet_time_ms() ^ (uint64_t)hornet_monotonic_ms() << 24 ^ (uintptr_t)&state;
+        state = state * 0x9e3779b97f4a7c15u + 0x2545f4914f6cdd1du;  // (no seed leaves it 0)
+        state |= 1;
+    }
+    state ^= state >> 12;  // xorshift64*
+    state ^= state << 25;
+    state ^= state >> 27;
+    return state * 0x2545f4914f6cdd1du;
 }
 
 // A spawn: a new task, ready to call `entry` with `block`, in `group` (NULL: none). The spawner goes

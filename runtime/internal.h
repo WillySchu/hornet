@@ -79,10 +79,15 @@ struct hornet_task {
     struct hornet_task *waiters;      // tasks waiting for it to be done, linked by wait_next
     struct hornet_task *wait_next;
     struct hornet_task *run_next;     // the next ready task, while it is ready
-    struct hornet_task *waiting_for;  // while it is parked: the task, or the group's task, it waits for
+    union {
+        struct hornet_task *waiting_for;  // while it is parked: the task, or the group's task, it waits for
+        const char *blocked_at;           // or, while `blocked` on a channel, where (`file:line:col`, or '')
+    };
+    const char *channel_made; // and where that channel was made: both for the deadlock report
     int64_t live_index;       // where it is in the table of live tasks
     int64_t group_index;      // and in its group's list
     int state;
+    int blocked;              // what it is doing with a channel (HORNET_BLOCKED_...), or 0
 };
 
 // Run `hornet__task_start` when it is first switched to: false if there is no memory for its stack.
@@ -99,6 +104,18 @@ void hornet__switch_to(struct hornet_task *from, struct hornet_task *to);
 // Where a task begins, on its own stack.
 void hornet__task_start(void);
 
+enum { HORNET_BLOCKED_SENDING = 1, HORNET_BLOCKED_RECEIVING, HORNET_BLOCKED_SELECTING };
+// The running task (main's record, before the first spawn: the tasks start).
+struct hornet_task *hornet__running_task(void);
+// The running task waits, `blocked` (HORNET_BLOCKED_...) at `at`, on the channel made at `made` (NULL
+// in a select), until something readies it.
+void hornet__park(int blocked, const char *at, const char *made);
+// `task` will go on, after the tasks ready before it.
+void hornet__ready(struct hornet_task *task);
+// The next of a sequence of numbers that look random: from HORNET_SCHED_SEED, if it is set, else
+// different each run.
+uint64_t hornet__random(void);
+
 // The running task's stack: false while main is running (or before the first spawn).
 int hornet__running_stack(uintptr_t *low, uintptr_t *high);
 // The top of main's stack, while it runs: above every frame of the program's (heap.c).
@@ -112,6 +129,8 @@ void hornet__mark_tasks(void (*mark)(uintptr_t low, uintptr_t high));
 const char *hornet__running_task_where(void);
 // The end of a panic, after its message: that, a newline, and abort().
 void hornet__panic_end(void);
+// `where: panic: message` (`len` bytes of it; no `where: ` if it is ''), and the end.
+void hornet_panic_at(const char *where, const char *msg, int64_t len);
 
 // ---- Memory (memory.c).
 //

@@ -129,7 +129,7 @@ def test_a_dict_from_a_call_is_still_watched():
 
 @pytest.mark.parametrize("loop,message", [
     ("int n = 3\nfor x in n + 1:\n    print(x)",
-     "requires an array, slice, dict, or str as its own iterable .*, got int"),
+     "requires an array, slice, dict, str, or channel as its own iterable .*, got int"),
     ("for x in loud('x'):\n    print(x)", "as its own iterable .*, got int"),
     ("for x in box():\n    print(x)", "as its own iterable .*, got Box"),
     ("for i, k, v in ages():\n    print(k)", "."),                                    # (however it is refused)

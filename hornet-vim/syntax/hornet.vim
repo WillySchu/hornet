@@ -12,7 +12,7 @@ syn case match
 " Literals
 syn match   hornetNumber  /\<\d\+\%(\.\d\+\)\?\>/
 syn keyword hornetBoolean true false
-syn keyword hornetConstant none
+syn keyword hornetConstant none closed
 
 syn match   hornetEscape /\\x\x\x\|\\./ contained
 " Literals end on the line they start on.
@@ -21,7 +21,7 @@ syn region  hornetString start=/'/ skip=/\\./ end=/'/ oneline contains=hornetEsc
 syn region  hornetByte   start=/"/ skip=/\\./ end=/"/ oneline contains=hornetEscape
 
 " Types. byte is uint8 and int64 is int.
-syn keyword hornetType int int8 uint8 int32 int64 byte bool str dict task group never
+syn keyword hornetType int int8 uint8 int32 int64 byte bool str dict task group chan never
 
 " Declarations
 syn keyword hornetKeyword def return
@@ -32,7 +32,7 @@ syn keyword hornetStorageClass extern intrinsic const
 " Control flow
 syn keyword hornetConditional if elif else match is
 syn keyword hornetRepeat for while in
-syn keyword hornetStatement break continue defer spawn
+syn keyword hornetStatement break continue defer spawn select
 
 " Operators. When matches start at the same column the later one wins, so
 " the guards keep '=' out of '==' and '<<' out of '<<='.

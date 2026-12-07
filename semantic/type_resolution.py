@@ -6,7 +6,10 @@ place in the program, so the scope is given at each call."""
 
 from typing import Dict, Optional
 
-from parser import ArrayTypeExpr, DictTypeExpr, Node, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr, SliceTypeExpr
+from parser import (
+    ArrayTypeExpr, ChanTypeExpr, DictTypeExpr, Node, PointerTypeExpr, QualifiedTypeExpr, ScopeTypeExpr,
+    SliceTypeExpr,
+)
 from semantic.errors import SemanticError
 from typesys import INTEGER_TYPES, SCOPE_KINDS, EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
 
@@ -23,6 +26,26 @@ TYPE_NAMES = {
 }
 
 VALID_DICT_KEY_TYPES = INTEGER_TYPES | {Type.BOOL, Type.STR}
+
+
+def shared_part(t: Type, structs: Dict[str, StructInfo], sum_types: Dict[str, SumTypeInfo],
+                seen: Optional[set] = None) -> Optional[Type]:
+    """The part of `t` that a copy of a value of it would share with the original, where that isn't
+    meant (a slice, dict, pointer, task, or group: a channel and a str's bytes are shared by design),
+    or None."""
+    seen = set() if seen is None else seen
+    if t.kind in (TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
+        return t
+    if t.kind == TypeKind.ARRAY:
+        return shared_part(t.element_type, structs, sum_types, seen)
+    parts = []
+    if t.kind == TypeKind.STRUCT and t.struct_name not in seen:
+        seen.add(t.struct_name)
+        parts = list(structs[t.struct_name].fields.values())
+    if t.kind == TypeKind.SUM:
+        parts = sum_types[t.sum_type_name].variants
+    return next((shared for shared in (shared_part(part, structs, sum_types, seen) for part in parts)
+                 if shared is not None), None)
 
 
 def refuse_held_scope_type(t: Type, holder: str, node: Optional[Node]) -> None:
@@ -55,6 +78,12 @@ def type_from_name(
         element = type_from_name(type_expr.element_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
         refuse_held_scope_type(element, "a slice's element", node)
         return Type(TypeKind.SLICE, element_type=element)
+    if isinstance(type_expr, ChanTypeExpr):
+        element = type_from_name(type_expr.element_type, structs, aliases, node, sum_types, resolve, enums, array_sizes)
+        refuse_held_scope_type(element, "a channel's element", node)
+        if element == Type.CLOSED:
+            raise SemanticError("A channel can't carry `closed`: receiving gives it once the channel is closed", node)
+        return Type(TypeKind.CHAN, element_type=element)
     if isinstance(type_expr, ScopeTypeExpr):
         kind = TypeKind.TASK if type_expr.kind == 'task' else TypeKind.GROUP
         if type_expr.result_type is None:
@@ -92,6 +121,8 @@ def type_from_name(
         return TYPE_NAMES[type_expr]
     if type_expr == 'none':  # only a sum type's variant, or the type an `is` check narrows to
         return Type.NONE
+    if type_expr == 'closed':  # the same: what a channel gives once closed and empty
+        return Type.CLOSED
     if resolve is not None:
         type_expr = resolve(type_expr)
     if type_expr in aliases:

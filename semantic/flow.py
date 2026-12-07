@@ -11,12 +11,12 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from ops import EQUALITY_OPS, LOGICAL_OPS, BinaryOp, UnaryOp
 from parser import (
-    Assign, Binary, BoolLiteral, Break, Continue, ExprStmt, If, IsCheck, Match, Node, NoneLiteral, Return, Unary,
-    Variable, While,
+    Assign, Binary, BoolLiteral, Break, Continue, ExprStmt, If, IsCheck, Match, Node, NoneLiteral, Return, Select,
+    Unary, Variable, While,
 )
 from scopes import display_name as shown
 from semantic.errors import SemanticError
-from typesys import Type, TypeKind
+from typesys import PAYLOADLESS, Type, TypeKind
 
 
 def always_ends(statements: List[Node], types: dict, ends: tuple) -> bool:
@@ -30,6 +30,9 @@ def always_ends(statements: List[Node], types: dict, ends: tuple) -> bool:
             return True
         if isinstance(stmt, Match) and all(always_ends(body, types, ends) for _, body in stmt.arms) and (
                 stmt.else_body is None or always_ends(stmt.else_body, types, ends)):  # exhaustive without an else
+            return True
+        if isinstance(stmt, Select) and all(always_ends(arm.body, types, ends) for arm in stmt.arms) and (
+                stmt.else_body is None or always_ends(stmt.else_body, types, ends)):  # it takes one arm or waits
             return True
         if isinstance(stmt, If) and stmt.else_body is not None and always_ends(stmt.then_body, types, ends) and \
                 always_ends(stmt.else_body, types, ends):
@@ -57,6 +60,11 @@ def contains_reachable_break(statements: List[Node]) -> bool:
                 return True
         if isinstance(stmt, Match):
             if any(contains_reachable_break(body) for _, body in stmt.arms):
+                return True
+            if stmt.else_body is not None and contains_reachable_break(stmt.else_body):
+                return True
+        if isinstance(stmt, Select):
+            if any(contains_reachable_break(arm.body) for arm in stmt.arms):
                 return True
             if stmt.else_body is not None and contains_reachable_break(stmt.else_body):
                 return True
@@ -185,9 +193,9 @@ class Scopes:
 
     def _restrict(self, name: str, decl_id, possible: frozenset) -> None:
         """From here to the end of the region (_end_region), sum variable `name` holds one of
-        `possible`: with one variant left it has that variant's type (`none` has nothing to read,
-        so the variable stays its sum). Assigning to it ends that (_forget)."""
-        narrowed = len(possible) == 1 and Type.NONE not in possible
+        `possible`: with one variant left it has that variant's type (`none` and `closed` have nothing
+        to read, so the variable stays its sum). Assigning to it ends that (_forget)."""
+        narrowed = len(possible) == 1 and not possible & set(PAYLOADLESS)
         entry = (next(iter(possible)) if narrowed else self.symbols[decl_id].type, decl_id)
         scope = self._scopes[-1]
         self._undo.append((scope, name, scope.get(name), entry, decl_id, self._possible.get(decl_id)))

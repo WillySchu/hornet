@@ -24,17 +24,19 @@ class TypeKind(Enum):
     NONE = auto()
     TASK = auto()
     GROUP = auto()
+    CHAN = auto()
+    CLOSED = auto()
 
 
 @dataclass(frozen=True)
 class Type:
     """A type. Scalars use kind alone; ARRAY/SLICE/POINTER use element_type (ARRAY also size);
     DICT uses key_type and element_type (value); STRUCT/SUM/ENUM are nominal by name. TASK and GROUP
-    (the scope types) use element_type for their result, None when untyped.
+    (the scope types) use element_type for their result, None when untyped; CHAN for its element.
     Frozen for structural equality and hashing.
     """
     kind: TypeKind
-    element_type: Optional['Type'] = None  # ARRAY/SLICE/POINTER pointee; DICT value; TASK/GROUP result
+    element_type: Optional['Type'] = None  # ARRAY/SLICE/POINTER pointee; DICT value; TASK/GROUP result; CHAN's
     size: Optional[int] = None  # ARRAY only
     struct_name: Optional[str] = None  # STRUCT only
     sum_type_name: Optional[str] = None  # SUM only
@@ -56,7 +58,7 @@ class Type:
             return f"*{self.element_type}"
         if self.kind == TypeKind.DICT:
             return f"dict[{self.key_type}]{self.element_type}"
-        if self.kind in SCOPE_KINDS and self.element_type is not None:
+        if self.kind == TypeKind.CHAN or self.kind in SCOPE_KINDS and self.element_type is not None:
             return f"{self.kind.name.lower()}[{self.element_type}]"
         return self.kind.name.lower()
 
@@ -73,6 +75,10 @@ Type.STR = Type(TypeKind.STR)
 Type.VOID = Type(TypeKind.VOID)
 Type.NEVER = Type(TypeKind.NEVER)
 Type.NONE = Type(TypeKind.NONE)
+Type.CLOSED = Type(TypeKind.CLOSED)  # what receiving from a channel gives once it is closed and empty
+
+# Variants that hold nothing: the tag is all there is.
+PAYLOADLESS = (Type.NONE, Type.CLOSED)
 
 # A task or a group: a reference to the runtime's record of it, which never leaves the block it is
 # declared in (so is never a field, an element, or a result).
@@ -136,17 +142,17 @@ def type_alignment(t: Type, structs: dict[str, StructInfo], sum_types: dict) -> 
                                            for v in sum_types[t.sum_type_name].variants])
     if t.kind in (TypeKind.STR, TypeKind.SLICE):
         return 8
-    if t.kind == TypeKind.NONE:
+    if t in PAYLOADLESS:
         return 1
     return type_byte_width(t, structs, sum_types)  # a scalar, a pointer, or a dict
 
 
 def holds_pointers(t: Type, structs: dict[str, StructInfo], sum_types: dict) -> bool:
-    """Whether storage of `t` may hold a pointer: a str's, a slice's, a dict's, or a pointer; or
+    """Whether storage of `t` may hold a pointer: a str's, a slice's, a dict's, a channel's, or a pointer; or
     something that has one of those in it (a sum, in any of its variants, whichever it holds). Memory
     that holds none is allocated as such (`_atomic`), so that a collector need not look through it.
     (What a str or a slice points to is another matter: a str's bytes, a []int's elements hold none.)"""
-    if t.kind in (TypeKind.STR, TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
+    if t.kind in (TypeKind.STR, TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER, TypeKind.CHAN, *SCOPE_KINDS):
         return True
     if t.kind == TypeKind.ARRAY:
         return holds_pointers(t.element_type, structs, sum_types)
@@ -201,16 +207,16 @@ def type_byte_width(t: Type, structs: dict[str, StructInfo], sum_types: dict) ->
         return _rounded(SUM_PAYLOAD_OFFSET + payload, type_alignment(t, structs, sum_types))
     if t.kind == TypeKind.POINTER:
         return 8  # pointer
-    if t.kind == TypeKind.NONE:
-        return 0  # a sum type's `none` variant: the tag alone
-    if t.kind == TypeKind.DICT or t.kind in SCOPE_KINDS:
+    if t in PAYLOADLESS:
+        return 0  # a sum type's `none` or `closed` variant: the tag alone
+    if t.kind in (TypeKind.DICT, TypeKind.CHAN) or t.kind in SCOPE_KINDS:
         return 8  # a pointer to the shared header (a dict's: copies alias) or to the runtime's record
     return 4  # INT32, BOOL, ENUM
 
 
 def is_wide_type(t: Type) -> bool:
-    """Whether `t` needs 8-byte moves (int, pointer, a task or group's record)."""
-    return t == Type.INT or t.kind == TypeKind.POINTER or t.kind in SCOPE_KINDS
+    """Whether `t` needs 8-byte moves (int, pointer, a task's, group's, or channel's record)."""
+    return t == Type.INT or t.kind in (TypeKind.POINTER, TypeKind.CHAN) or t.kind in SCOPE_KINDS
 
 
 def leaf_type(t: Type) -> Type:

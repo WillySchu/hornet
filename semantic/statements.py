@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 
 from parser import (
     Assign, Binary, Break, Call, Continue, Defer, ExprStmt, Field, For, ForIn, Function, If, Index, IsCheck, Match,
-    Node, Return, Spawn, VarDecl, Variable, While,
+    Node, Return, Select, Spawn, VarDecl, Variable, While,
 )
 from scopes import BUILTIN_FUNCTION_NAMES, display_name as shown
 from semantic.context import Context
@@ -16,6 +16,7 @@ from semantic.errors import SemanticError
 from semantic.flow import (
     Scopes, always_ends, always_leaves, always_returns, conditions_after, conjuncts, contains_reachable_break,
 )
+from semantic.type_resolution import shared_part
 from typesys import SCOPE_KINDS, Type, TypeKind
 
 
@@ -151,6 +152,8 @@ class StatementChecker:
             self.analyze_defer(stmt)
         elif isinstance(stmt, Spawn):
             self.analyze_spawn(stmt, None)
+        elif isinstance(stmt, Select):
+            self.analyze_select(stmt, return_type)
         elif isinstance(stmt, Break):
             self.analyze_break(stmt)
         elif isinstance(stmt, Continue):
@@ -270,31 +273,12 @@ class StatementChecker:
         method = call.receiver is not None
         params = ['the receiver'] * method + [f"parameter {i}" for i in range(1, len(param_types) + 1 - method)]
         for what, param_type in zip(params, param_types):
-            shared = self._shared_part(param_type, set())
+            shared = shared_part(param_type, self.decls.structs, self.decls.sum_types)
             if shared is not None:
                 holds = f"a {param_type}" if shared == param_type else f"{param_type}, which holds a {shared}"
                 raise SemanticError(
                     f"Can't spawn '{shown(call.name)}': its {what} is {holds}, and would share memory with the "
                     f"spawner -- a task's arguments can't hold a slice, dict, or pointer yet", call)
-
-    def _shared_part(self, t: Type, seen: set) -> Optional[Type]:
-        """The part of `t` that would be shared if a value of it were copied (a slice, dict, pointer,
-        task, or group), or None."""
-        if t.kind in (TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
-            return t
-        if t.kind == TypeKind.ARRAY:
-            return self._shared_part(t.element_type, seen)
-        parts = []
-        if t.kind == TypeKind.STRUCT and t.struct_name not in seen:
-            seen.add(t.struct_name)
-            parts = list(self.decls.structs[t.struct_name].fields.values())
-        if t.kind == TypeKind.SUM:
-            parts = self.decls.sum_types[t.sum_type_name].variants
-        for part in parts:
-            shared = self._shared_part(part, seen)
-            if shared is not None:
-                return shared
-        return None
 
     def _what_gives(self, expr: Node) -> str:
         """Checked `expr` as the subject of a sentence about its value: a call by what it calls."""
@@ -419,6 +403,27 @@ class StatementChecker:
             self._analyze_body(stmt.else_body, return_type, when_false)
         if whole:
             self.context.scopes.pop()
+
+    def analyze_select(self, stmt: Select, return_type: Type) -> None:
+        """Each arm's channel (and a send's value) is evaluated, in order, before any arm is taken; an arm's
+        `recv(c) as NAME` binds what is received (a value, or `closed`) for its body."""
+        received = []
+        for arm in stmt.arms:
+            chan_type = self.expressions.calls.channel(arm.channel, arm.kind)
+            if arm.kind == 'send':
+                self.expressions.calls.check_sent(arm.value, chan_type)
+            if arm.kind == 'recv':
+                self.facts.types[arm.nid] = self.expressions.calls.receive_type(chan_type, arm)
+            received.append(self.facts.types.get(arm.nid))
+        for arm, received_type in zip(stmt.arms, received):
+            self.context.scopes.push()
+            if arm.binding is not None:
+                self.facts.symbols[arm.nid] = self.symbols.new(arm.binding, 'local', received_type, arm)
+                self.context.scopes.declare(arm.binding, received_type, arm, self.facts.symbols[arm.nid].id)
+            self._analyze_body(arm.body, return_type)
+            self.context.scopes.pop()
+        if stmt.else_body is not None:
+            self._analyze_body(stmt.else_body, return_type)
 
     def analyze_match(self, stmt: 'Match', return_type: Type) -> None:
         """Each arm narrows the subject within its own body, like `if NAME is T:` (the order of checks,
@@ -597,14 +602,20 @@ class StatementChecker:
                 f"'for ... in' goes through an enum's members when it is given the enum itself, as in "
                 f"`for {stmt.binding_names[-1]} in {iterable_type}:`; this is one {iterable_type} value",
                 stmt.iterable)
-        if iterable_type.kind not in (TypeKind.ARRAY, TypeKind.SLICE, TypeKind.DICT, TypeKind.STR):
+        if iterable_type.kind not in (TypeKind.ARRAY, TypeKind.SLICE, TypeKind.DICT, TypeKind.STR, TypeKind.CHAN):
             raise SemanticError(
-                f"'for ... in' requires an array, slice, dict, or str as its own "
+                f"'for ... in' requires an array, slice, dict, str, or channel as its own "
                 f"iterable (or an enum, for its members), got {iterable_type}",
                 stmt.iterable,
             )
         num_bindings = len(stmt.binding_names)
-        if iterable_type.kind == TypeKind.STR:
+        if iterable_type.kind == TypeKind.CHAN and num_bindings != 1:
+            raise SemanticError(
+                f"'for ... in' over a channel takes one name, for each value received until it is closed", stmt)
+        if iterable_type.kind == TypeKind.CHAN:
+            self.expressions.calls.receive_type(iterable_type, stmt)  # (what it can't receive, it can't loop over)
+            binding_types = [iterable_type.element_type]
+        elif iterable_type.kind == TypeKind.STR:
             binding_types = [Type.INT, Type.UINT8] if num_bindings == 2 else [Type.UINT8]
         elif iterable_type.kind == TypeKind.DICT:
             binding_types = [iterable_type.key_type, iterable_type.element_type][:num_bindings]

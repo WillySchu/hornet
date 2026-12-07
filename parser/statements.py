@@ -12,7 +12,7 @@ from parser import expressions, type_exprs
 from parser.errors import ParseError
 from parser.nodes import (
     ArrayTypeExpr, Assign, Break, Call, Continue, Defer, ExprStmt, Field, For, ForIn, If, Index, IsCheck, Match, Node,
-    QualifiedTypeExpr, Return, SliceTypeExpr, Spawn, Unary, VarDecl, Variable, While,
+    QualifiedTypeExpr, Return, Select, SelectArm, SliceTypeExpr, Spawn, Unary, VarDecl, Variable, While,
 )
 from parser.stream import TokenStream
 
@@ -84,7 +84,8 @@ def parse_statement(p: TokenStream) -> Node:
             TokenType.OPEN_BRACKET,
             TokenType.DICT,
             TokenType.TASK,
-            TokenType.GROUP
+            TokenType.GROUP,
+            TokenType.CHAN
     ):
         # Type may start a VarDecl or a typed literal statement; parse it once, then decide.
         start_tok = p.current()
@@ -99,6 +100,8 @@ def parse_statement(p: TokenStream) -> Node:
         return parse_if(p)
     if p.check(TokenType.MATCH):
         return parse_match(p)
+    if p.check(TokenType.SELECT):
+        return parse_select(p)
     if p.check(TokenType.WHILE):
         return parse_while(p)
     if p.check(TokenType.FOR):
@@ -340,6 +343,43 @@ def parse_match(p: TokenStream) -> 'Match':
               for i, (arm_tok, type_name, arm_body) in enumerate(arms)]
     return Match(variable_name=binding_name, subject=subject, arms=checks, else_body=else_body,
                  line=arms[0][0].line, col=arms[0][0].col)
+
+
+def parse_select(p: TokenStream) -> Select:
+    """`select:` with `recv(c) [as NAME]:` and `send(c, v):` arms, and optional `else:` last."""
+    start_tok = p.expect(TokenType.SELECT, "Expected 'select'")
+    p.expect(TokenType.COLON, "Expected ':' after 'select'")
+    p.expect(TokenType.NEWLINE, "Expected a newline after ':'")
+    p.skip_newlines()
+    p.expect(TokenType.INDENT, "Expected an indented block of the select's arms")
+    p.skip_newlines()
+    arms, else_body = [], None
+    while not p.check(TokenType.DEDENT) and not p.at_end():
+        if else_body is not None:
+            raise p.error("A select's 'else' is its last arm", p.current())
+        if p.match(TokenType.ELSE):
+            p.expect(TokenType.COLON, "Expected ':' to start the else body")
+            p.expect(TokenType.NEWLINE, "Expected a newline after ':'")
+            else_body = parse_block(p)
+            p.skip_newlines()
+            continue
+        head = expressions.parse_postfix(p)
+        arity = {'recv': 1, 'send': 2}.get(head.name) if isinstance(head, Call) and head.receiver is None else None
+        if arity is None or len(head.args) != arity or head.kwargs:
+            raise p.error("A select's arm is `recv(c):`, `recv(c) as NAME:`, `send(c, value):`, or `else:`", head)
+        binding = None
+        if head.name == 'recv' and p.match(TokenType.AS):
+            binding = p.expect(TokenType.IDENTIFIER, "Expected a name after 'as'").val
+        p.expect(TokenType.COLON, "Expected ':' to start this arm's body")
+        p.expect(TokenType.NEWLINE, "Expected a newline after ':'")
+        body = parse_block(p)
+        arms.append(SelectArm(kind=head.name, channel=head.args[0], value=head.args[1] if arity == 2 else None,
+                              binding=binding, body=body, line=head.line, col=head.col))
+        p.skip_newlines()
+    p.expect(TokenType.DEDENT, "Expected the select's arms to end")
+    if not arms:
+        raise p.error("A select needs at least one `recv` or `send` arm", start_tok)
+    return Select(arms=arms, else_body=else_body, line=start_tok.line, col=start_tok.col)
 
 
 def parse_var_decl(p: TokenStream, var_type: Optional[Union[str, 'ArrayTypeExpr', 'SliceTypeExpr']] = None,

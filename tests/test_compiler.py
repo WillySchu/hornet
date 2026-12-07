@@ -18627,7 +18627,7 @@ class TestForInSemantics:
         )
         with pytest.raises(
             SemanticError,
-            match="'for ... in' requires an array, slice, dict, or str as its own iterable .*, got int",
+            match="'for ... in' requires an array, slice, dict, str, or channel as its own iterable .*, got int",
         ):
             analyze(ast)
 
@@ -18641,7 +18641,7 @@ class TestForInSemantics:
         )
         with pytest.raises(
             SemanticError,
-            match="'for ... in' requires an array, slice, dict, or str as its own iterable",
+            match="'for ... in' requires an array, slice, dict, str, or channel as its own iterable",
         ):
             analyze(ast)
 

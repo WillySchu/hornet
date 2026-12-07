@@ -45,6 +45,7 @@ EXPECTED_EXIT_CODES = {
     'sum_type_walk': 7,  # recursive match dispatch over a sum-typed tree
     'binary_trees': 10,  # many short-lived heap trees and one long-lived: allocation and collection
     'spawn_join': 3,  # 200,000 short tasks, a thousand at a time in a group: spawning, switching, and joining
+    'chan_pipeline': 96,  # a million values through buffered and unbuffered channels, and selects
 }
 
 # How many times each benchmark's compiled binary is run. A register wrongly shared between two

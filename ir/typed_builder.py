@@ -20,13 +20,19 @@ from ir.ir import (
 from ops import BinaryOp, UnaryOp
 from typesys import (
     DICT_HEADER_SIZE, DICT_HOLDS_POINTERS_FIELD, DICT_KEY_OFFSET_FIELD, DICT_STRIDE_FIELD, DICT_VALUE_OFFSET_FIELD,
-    SCOPE_KINDS, SUM_PAYLOAD_OFFSET, Type, TypeKind, dict_bucket_layout, field_offsets, holds_pointers,
+    PAYLOADLESS, SCOPE_KINDS, SUM_PAYLOAD_OFFSET, Type, TypeKind, dict_bucket_layout, field_offsets, holds_pointers,
     type_byte_width,
 )
 
-# (A task or a group is a pointer to the runtime's record of it: the IR has it as a `*byte`.)
+# (A task, a group, or a channel is a pointer to the runtime's record of it: the IR has it as a `*byte`.)
+_RECORD_KINDS = (TypeKind.CHAN, *SCOPE_KINDS)
 _SCALAR_KINDS = {TypeKind.INT, TypeKind.INT32, TypeKind.INT8, TypeKind.UINT8, TypeKind.BOOL,
-                 TypeKind.POINTER, TypeKind.ENUM, *SCOPE_KINDS}
+                 TypeKind.POINTER, TypeKind.ENUM, *_RECORD_KINDS}
+
+# A select's case, as the runtime has it (runtime/chan.c's struct hornet_case): what it is (receive 0,
+# send 1), its channel, where the value is (or goes), and whether a receive found the channel closed;
+# then room for the runtime to queue it.
+_CASE_SIZE, _CASE_CHANNEL, _CASE_VALUE, _CASE_CLOSED = 96, 8, 16, 24
 _RECORD = Type(TypeKind.POINTER, element_type=Type.UINT8)
 
 
@@ -58,14 +64,14 @@ _DICT_BUCKET_OCCUPIED = 1  # runtime/internal.h's HORNET_DICT_BUCKET_OCCUPIED
 
 def _as_int32(value):
     """`value` with an enum's type replaced by int32: an enum value is its member's index, and the
-    IR and backends know it only as that integer. (And a task's or a group's by `*byte`.)"""
+    IR and backends know it only as that integer. (And a task's, a group's, or a channel's by `*byte`.)"""
     if isinstance(value, (Temp, IRConst)) and value.type.kind == TypeKind.ENUM:
         return replace(value, type=Type.INT32)
-    if isinstance(value, (Temp, IRConst)) and value.type.kind in SCOPE_KINDS:
+    if isinstance(value, (Temp, IRConst)) and value.type.kind in _RECORD_KINDS:
         return replace(value, type=_RECORD)
     if isinstance(value, Type) and value.kind == TypeKind.ENUM:
         return Type.INT32
-    if isinstance(value, Type) and value.kind in SCOPE_KINDS:
+    if isinstance(value, Type) and value.kind in _RECORD_KINDS:
         return _RECORD
     if isinstance(value, list):
         return [_as_int32(item) for item in value]
@@ -426,6 +432,8 @@ class TypedFunctionBuilder:
             return ir + self.block(s.else_body) + [IRJump(end_label), IRLabel(end_label)]
         if isinstance(s, t.Match):
             return self.match(s)
+        if isinstance(s, t.Select):
+            return self.select(s)
         if isinstance(s, t.While):
             start, body, end = (self.ids.new_label(x) for x in ("while_start", "while_body", "while_end"))
             self.loops.append((start, end, len(self.deferred)))
@@ -683,7 +691,7 @@ class TypedFunctionBuilder:
         if isinstance(e, t.WidenToSum):
             variants = self.ir_program.sum_type_registry[e.type.sum_type_name].variants
             ir = [IRStore(address=dst, value=IRConst(variants.index(e.value.type), Type.INT32), value_type=Type.INT32)]
-            if e.value.type == Type.NONE:
+            if e.value.type in PAYLOADLESS:
                 return ir
             offset_ir, payload = self.offset(dst, SUM_PAYLOAD_OFFSET)
             return ir + offset_ir + self.store(payload, e.value)
@@ -692,9 +700,9 @@ class TypedFunctionBuilder:
         if isinstance(e, t.NarrowSum):
             return self.narrow_sum(dst, e)
         if isinstance(e, t.ZeroValue):
-            return self.zero_into(dst, e.type)
+            return self.zero_into(dst, e.type, e)
         if isinstance(e, t.NewEmptyDict):
-            return self.zero_into(dst, e.type)
+            return self.zero_into(dst, e.type, e)
         if isinstance(e, t.DictLiteral):
             return self.dict_literal(dst, e)
         if isinstance(e, t.Call):
@@ -702,7 +710,40 @@ class TypedFunctionBuilder:
         if isinstance(e, t.Wait):
             ir, source = self.waited(e)
             return ir + [IRCopy(dst_address=dst, src_address=source, value_type=e.type)]
+        if isinstance(e, t.Recv):
+            ir, channel = self.value(e.channel)
+            where_ir, where = self.where(e)
+            flag = self.temp(Type.INT)
+            payload_ir, payload = self.payload_of(dst, e.channel.type.element_type)
+            return ir + where_ir + payload_ir + [IRCall(dst=flag, name='hornet_recv', args=[channel, payload, where])
+                                                 ] + self.received(dst, flag, e.type)
         raise NotYetPorted(f"composite {type(e).__name__}")
+
+    def payload_of(self, dst, element: Type) -> tuple:
+        """(IR, address): where in `dst`, a sum of `element` (or its variants) and `closed`, what is received
+        goes: an element that is a sum is the whole value (its variants are numbered as the first of
+        dst's), any other its payload."""
+        return ([], dst) if element.kind == TypeKind.SUM else self.offset(dst, SUM_PAYLOAD_OFFSET)
+
+    def received(self, dst, flag, received_type: Type) -> list:
+        """The tag of what a receive put in `dst`, given the runtime's `flag` (1: the channel was closed)."""
+        variants = self.ir_program.sum_type_registry[received_type.sum_type_name].variants
+        tag = self.temp(Type.INT32)
+        if len(variants) == 2:  # the element, numbered 0, or `closed`, 1: the flag is the tag
+            return [IRCast(dst=tag, src=flag), IRStore(address=dst, value=tag, value_type=Type.INT32)]
+        closed, done = self.ids.new_label("recv_closed"), self.ids.new_label("recv_done")
+        is_closed = self.temp(Type.BOOL)
+        return [
+            IRBinOp(dst=is_closed, op=BinaryOp.NOT_EQUAL, left=flag, right=IRConst(0, Type.INT)),
+            IRBranch(cond=is_closed, true_label=closed, false_label=done), IRLabel(closed),
+            IRStore(address=dst, value=IRConst(len(variants) - 1, Type.INT32), value_type=Type.INT32),
+            IRJump(done), IRLabel(done),
+        ]
+
+    def where(self, e) -> tuple:
+        """(IR, address of the text `file:line:col` of typed node `e`, or of '')."""
+        where = self.temp()
+        return [IRStaticDataAddress(dst=where, label=message_label(self.ir_program, e.where or ""))], where
 
     def widen_sum(self, dst, e: t.WidenSum) -> list:
         """A sum's value at `dst` as the wider sum e.type. The wider sum has room for it (its payload
@@ -770,7 +811,9 @@ class TypedFunctionBuilder:
             return ir + [IRStore(address=address, value=v, value_type=value.type)]
         return self.write_into(address, value)
 
-    def zero_into(self, dst, type_: Type) -> list:
+    def zero_into(self, dst, type_: Type, at=None) -> list:
+        """`type_`'s zero value, at `dst`: what is given storage where typed node `at` is (where a channel in
+        it was made, the runtime says if it waits for ever)."""
         kind = type_.kind
         if kind == TypeKind.SUM:  # its `none` variant
             variants = self.ir_program.sum_type_registry[type_.sum_type_name].variants
@@ -785,10 +828,13 @@ class TypedFunctionBuilder:
             fields = self.ir_program.struct_registry[type_.struct_name].fields
             for name, offset in self.field_offsets(type_).items():
                 offset_ir, address = self.offset(dst, offset)
-                ir += offset_ir + self.zero_into(address, fields[name])
+                ir += offset_ir + self.zero_into(address, fields[name], at)
             return ir
         if kind == TypeKind.ARRAY:
-            return self.zero_array(dst, type_)
+            return self.zero_array(dst, type_, at)
+        if kind == TypeKind.CHAN:  # a new one, unbuffered
+            ir, channel = self.make_chan(type_, IRConst(0, Type.INT), at)
+            return ir + [IRStore(address=dst, value=channel, value_type=type_)]
         if kind == TypeKind.DICT:  # a new empty dict: no buckets yet, but where its buckets will hold what
             header = self.temp()
             ir = [self.allocation(header, DICT_HEADER_SIZE, True, count=1)]  # (it points to the buckets)
@@ -796,7 +842,7 @@ class TypedFunctionBuilder:
                 IRStore(address=dst, value=header, value_type=Type.INT64)]
         return [IRStore(address=dst, value=IRConst(0, type_), value_type=type_)]
 
-    def zero_array(self, dst, type_: Type) -> list:
+    def zero_array(self, dst, type_: Type, at=None) -> list:
         i, cond, scaled, element = self.temp(Type.INT), self.temp(Type.BOOL), self.temp(Type.INT), self.temp()
         start, body, end = (self.ids.new_label(x) for x in ("zero_start", "zero_body", "zero_end"))
         width = self.width(type_.element_type)
@@ -807,7 +853,7 @@ class TypedFunctionBuilder:
             IRBranch(cond=cond, true_label=body, false_label=end), IRLabel(body),
             IRBinOp(dst=scaled, op=BinaryOp.MULTIPLY, left=i, right=IRConst(width, Type.INT)),
             IRBinOp(dst=element, op=BinaryOp.ADD, left=dst, right=scaled)
-        ] + self.zero_into(element, type_.element_type) + [
+        ] + self.zero_into(element, type_.element_type, at) + [
                 IRBinOp(dst=i, op=BinaryOp.ADD, left=i, right=IRConst(1, Type.INT)), IRJump(start), IRLabel(end)
         ]
 
@@ -1015,6 +1061,17 @@ class TypedFunctionBuilder:
             return self.element_contains(e)
         if isinstance(e, t.Spawn):
             return self.spawn(e)
+        if isinstance(e, t.MakeChan):
+            ir, capacity = self.value(e.capacity)
+            make_ir, channel = self.make_chan(e.type, capacity, e)
+            return ir + make_ir, channel
+        if isinstance(e, (t.Send, t.Close)):
+            ir, channel = self.value(e.channel)
+            where_ir, where = self.where(e)
+            if isinstance(e, t.Close):
+                return ir + where_ir + [IRCall(dst=None, name='hornet_close', args=[channel, where])], None
+            slot_ir, slot = self.sent(e.value)
+            return ir + slot_ir + where_ir + [IRCall(dst=None, name='hornet_send', args=[channel, slot, where])], None
         if isinstance(e, t.NewGroup):
             group = self.temp(e.type)
             typed = IRConst(int(e.type.element_type is not None), Type.INT64)
@@ -1112,6 +1169,66 @@ class TypedFunctionBuilder:
             result = self.temp(e.type)
             return left_ir + right_ir + [IRBinOp(dst=result, op=e.op, left=left, right=right, where=e.where)], result
         raise NotYetPorted(type(e).__name__)
+
+    def sent(self, value) -> tuple:
+        """(IR, address): `value`, to be sent, in a scratch slot (`none`, which is nothing, in one byte)."""
+        if value.type == Type.NONE:
+            return self.scratch_address(Type.UINT8)
+        ir, slot = self.scratch_address(value.type)
+        return ir + self.store(slot, value), slot
+
+    def make_chan(self, chan_type: Type, capacity, at) -> tuple:
+        """(IR, channel): a new channel of `chan_type` with room for `capacity` values, made where typed
+        node `at` is."""
+        element, channel = chan_type.element_type, self.temp(chan_type)
+        where_ir, where = self.where(at) if at is not None else ([], IRConst(0, Type.INT64))
+        return where_ir + [IRCall(dst=channel, name='hornet_chan_new', args=[
+            capacity, IRConst(self.width(element), Type.INT64), IRConst(int(self.holds_pointers(element)), Type.INT64),
+            where])], channel
+
+    def select(self, s: t.Select) -> list:
+        """Each arm's channel, and a send's value, evaluated in order into an array of cases in the frame;
+        then the runtime's choice of one that can go ahead (or -1, for `else`), and a branch to it. A
+        receive puts what it gets in a scratch sum of the arm's own, which its name, if any, is given."""
+        cases_ir, cases = self.scratch_address(Type(TypeKind.ARRAY, element_type=Type.UINT8,
+                                                    size=_CASE_SIZE * len(s.arms)))
+        ir, receives = cases_ir, []
+        for i, arm in enumerate(s.arms):
+            channel_ir, channel = self.value(arm.channel)
+            case_ir, case = self.offset(cases, i * _CASE_SIZE)
+            ir += channel_ir + case_ir + [IRStore(address=case, value=IRConst(int(arm.kind == 'send'), Type.INT64),
+                                                  value_type=Type.INT64)]
+            for offset, value in ((_CASE_CHANNEL, channel), (_CASE_CLOSED, IRConst(0, Type.INT64))):
+                at_ir, at = self.offset(case, offset)
+                ir += at_ir + [IRStore(address=at, value=value, value_type=Type.INT64)]
+            if arm.kind == 'send':
+                value_ir, value = self.sent(arm.value)
+                ir += value_ir
+            else:
+                sum_ir, sum_address = self.scratch_address(arm.received)
+                value_ir, value = self.payload_of(sum_address, arm.channel.type.element_type)
+                ir += sum_ir + value_ir
+            receives.append(None if arm.kind == 'send' else sum_address)
+            at_ir, at = self.offset(case, _CASE_VALUE)
+            ir += at_ir + [IRStore(address=at, value=value, value_type=Type.INT64)]
+        chosen = self.temp(Type.INT)
+        where_ir, where = self.where(s)
+        ir += where_ir + [IRCall(dst=chosen, name='hornet_select', args=[
+            cases, IRConst(len(s.arms), Type.INT64), IRConst(int(s.else_body is not None), Type.INT64), where])]
+        end = self.ids.new_label("select_end")
+        for i, (arm, sum_address) in enumerate(zip(s.arms, receives)):
+            this, other = self.ids.new_label("select_arm"), self.ids.new_label("select_next")
+            taken = self.temp(Type.BOOL)
+            ir += [IRBinOp(dst=taken, op=BinaryOp.EQUAL, left=chosen, right=IRConst(i, Type.INT)),
+                   IRBranch(cond=taken, true_label=this, false_label=other), IRLabel(this)]
+            if sum_address is not None:
+                closed_ir, closed_at = self.offset(cases, i * _CASE_SIZE + _CASE_CLOSED)
+                flag = self.temp(Type.INT)
+                ir += closed_ir + [IRLoad(dst=flag, address=closed_at)] + self.received(sum_address, flag, arm.received)
+                if arm.symbol is not None:
+                    ir += self.bind_from(arm.symbol, sum_address)
+            ir += self.block(arm.body) + [IRJump(end), IRLabel(other)]
+        return ir + self.block(s.else_body) + [IRJump(end), IRLabel(end)]
 
     def spawn(self, e: t.Spawn) -> tuple:
         """(IR, the task, or None when it is spawned into a group): a new block, zeroed, with the arguments
@@ -1434,6 +1551,8 @@ class TypedFunctionBuilder:
     def for_in(self, s: t.ForIn) -> list:
         if s.kind == 'dict':
             return self.for_in_dict(s)
+        if s.kind == 'chan':
+            return self.for_in_chan(s)
         start = self.ids.new_label('for_in_start')
         body = self.ids.new_label('for_in_body')
         step = self.ids.new_label('for_in_next')
@@ -1490,6 +1609,24 @@ class TypedFunctionBuilder:
             IRJump(start),
             IRLabel(end)
         ]
+
+    def for_in_chan(self, s: t.ForIn) -> list:
+        """Each value received from a channel in turn, until it is closed and nothing is left in it."""
+        start, body, end = (self.ids.new_label(x) for x in ('for_in_start', 'for_in_body', 'for_in_end'))
+        ir, channel = self.value(s.iterable)
+        slot_ir, slot = self.scratch_address(s.bindings[0].type)
+        where_ir, where = self.where(s)
+        flag, closed = self.temp(Type.INT), self.temp(Type.BOOL)
+        ir += slot_ir + where_ir + [
+            IRJump(start), IRLabel(start),
+            IRCall(dst=flag, name='hornet_recv', args=[channel, slot, where]),
+            IRBinOp(dst=closed, op=BinaryOp.NOT_EQUAL, left=flag, right=IRConst(0, Type.INT)),
+            IRBranch(cond=closed, true_label=end, false_label=body), IRLabel(body),
+        ] + self.bind_from(s.bindings[0], slot)
+        self.loops.append((start, end, len(self.deferred)))
+        ir += self.block(s.body)
+        self.loops.pop()
+        return ir + [IRJump(start), IRLabel(end)]
 
     def for_members(self, s: t.ForMembers) -> list:
         """Each member of an enum in turn. A member's value is its position, so this counts from 0 to
@@ -1801,7 +1938,7 @@ class TypedFunctionBuilder:
                 IRBranch(cond=differs, true_label=mismatch, false_label=tags_same), IRLabel(tags_same),
             ] + l_ir + r_ir
             for number, variant in enumerate(self.ir_program.sum_type_registry[type_.sum_type_name].variants):
-                if variant == Type.NONE:  # nothing held: the tags were all there is
+                if variant in PAYLOADLESS:  # nothing held: the tags were all there is
                     continue
                 holds = self.temp(Type.BOOL)
                 this, other = self.ids.new_label("eq_variant"), self.ids.new_label("eq_next")

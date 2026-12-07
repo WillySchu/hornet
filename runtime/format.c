@@ -155,6 +155,12 @@ void hornet__stringify(void *value_addr, const unsigned char *type_desc, int quo
         case HORNET_TYPEDESC_NONE:
             hornet_buf_append_cstr(buf, "none");  // a sum type's `none` variant
             break;
+        case HORNET_TYPEDESC_CLOSED:
+            hornet_buf_append_cstr(buf, "closed");  // and its `closed`
+            break;
+        case HORNET_TYPEDESC_CHAN:
+            hornet_buf_append_cstr(buf, (const char *)read_desc_word(type_desc, 1));  // [tag, name]: its type
+            break;
         case HORNET_TYPEDESC_ENUM: {
             // [tag, name, member_count, member_name...]; the value is its member's index. Prints
             // `Enum.Member`, as it is written.

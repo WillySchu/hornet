@@ -1,0 +1,18 @@
+type Next is int|closed
+
+def int main():
+    chan[int]c=chan[ int ]( 4 )
+    chan  [none] done
+    []chan[str] cs = []chan[str][ chan[str](1),chan[str](0) ]
+    send( c,2*3 )
+    Next n=recv(c)
+    select :
+        recv( c ) as  v :
+            print(v)
+        send(cs[0] , 'x'):
+            close( c )
+        else :
+            return 1
+    for  x  in c:
+        print(x)
+    return 0

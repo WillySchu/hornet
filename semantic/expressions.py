@@ -15,7 +15,7 @@ from diagnostics import quoted_text
 from ops import EQUALITY_OPS, LOGICAL_OPS, ORDERING_OPS, BinaryOp, UnaryOp
 from parser import (
     READ_AS_A_TYPED_LITERAL, ArrayLiteral, Binary, BoolLiteral, ByteLiteral, Call, Cast, ConstDecl, Constant,
-    DictLiteral, Field, Index, IsCheck, Node, NoneLiteral, QualifiedTypeExpr, Slice, SliceLiteral, Spread,
+    DictLiteral, Field, Index, IsCheck, MakeChan, Node, NoneLiteral, QualifiedTypeExpr, Slice, SliceLiteral, Spread,
     StringLiteral, Unary, VarDecl, Variable,
 )
 from scopes import display_name as shown
@@ -192,6 +192,8 @@ class ExpressionChecker:
             result = self.check_slice_literal(expr)
         elif isinstance(expr, DictLiteral):
             result = self.check_dict_literal(expr)
+        elif isinstance(expr, MakeChan):
+            result = self.check_make_chan(expr)
         elif isinstance(expr, Index):
             result = self.check_index(expr)
         elif isinstance(expr, Field):
@@ -624,6 +626,14 @@ class ExpressionChecker:
                 raise SemanticError(
                     f"Slice literal declares element type {element_type}, but element {i} is {actual}", element)
         return Type(TypeKind.SLICE, element_type=element_type)
+
+    def check_make_chan(self, expr: MakeChan) -> Type:
+        """`chan[T](n)`: a new channel with room for n values (an int; none, unbuffered, is 0)."""
+        chan_type = self._type(expr.chan_type, expr)
+        capacity_type = self.check_value_flowing_into(expr.capacity, Type.INT)
+        if capacity_type not in INTEGER_TYPES:
+            raise SemanticError(f"A channel's capacity is an int, got {capacity_type}", expr.capacity)
+        return chan_type
 
     def check_dict_literal(self, expr: DictLiteral) -> Type:
         """`dict[K]V{...}`; keys must be distinct constants."""

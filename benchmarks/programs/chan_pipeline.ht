@@ -1,0 +1,42 @@
+# Values passed between tasks over channels: a producer, two stages that each square what they get, and
+# main taking the stages' results as they come, in a select; what is switched to and from each time a
+# value can't be passed on yet.
+def produce(chan[int] out, int n):
+    for int i = 0; i < n; i += 1:
+        send(out, i)
+    close(out)
+
+def square(chan[int] values, chan[int] out):
+    for v in values:
+        select:
+            send(out, v * v % 1000):
+                continue
+    close(out)
+
+def int main():
+    chan[int] numbers = chan[int](64)
+    chan[int] first
+    chan[int] second = chan[int](8)
+    spawn produce(numbers, 1000000)
+    spawn square(numbers, first)
+    spawn square(numbers, second)
+    int total = 0
+    int open = 2
+    while open > 0:
+        select:
+            recv(first) as a:
+                match a as got:
+                    is int:
+                        total += got
+                    is closed:
+                        open -= 1
+                        first = chan[int](0)  # (no one sends on it: from now on, the other arm)
+            recv(second) as b:
+                if b is int:
+                    total += b
+                else:
+                    open -= 1
+                    second = chan[int](0)
+    if recv(numbers) is int:  # (drained and closed by now)
+        return 255
+    return total % 256

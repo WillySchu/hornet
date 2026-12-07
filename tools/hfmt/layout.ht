@@ -87,7 +87,7 @@ def bool _is_type_keyword(str w):
 
 # A type keyword whose brackets hold a type (`dict[str]int`, `task[int]`), not a typed literal's elements.
 def bool _takes_a_type(str w):
-    return w == 'dict' or w == 'task' or w == 'group'
+    return w == 'dict' or w == 'task' or w == 'group' or w == 'chan'
 
 def bool _is_opener(Token t):
     return t.kind == TokenKind.Op and (t.text == '(' or t.text == '[' or t.text == '{')
@@ -106,7 +106,7 @@ type State struct:
     bool prev_unary  # prev is a unary operator
     []byte brackets  # open bracket characters
     []bool type_brackets  # parallel: '[' opened in prefix position (a type or array literal)
-    []bool result_brackets  # parallel: a `task[`'s or `group[`'s, whose ']' ends the type
+    []bool result_brackets  # parallel: a `task[`'s, `group[`'s, or `chan[`'s, whose ']' ends the type
     bool closed_type_bracket  # prev is ']' closing a type bracket
     int count  # tokens so far in the statement
     bool type_decl  # the statement starts with 'type'
@@ -242,7 +242,8 @@ def _advance(*State s, Token cur, bool cur_unary):
         if type_bracket and not continues_chain:
             s.chain_decl = _declaration_position(*s)
         bool result = (
-            s.has_prev and s.prev.kind == TokenKind.Keyword and (s.prev.text == 'task' or s.prev.text == 'group')
+            s.has_prev and s.prev.kind == TokenKind.Keyword
+            and (s.prev.text == 'task' or s.prev.text == 'group' or s.prev.text == 'chan')
         )
         s.brackets = append(s.brackets, cur.text[0])
         s.type_brackets = append(s.type_brackets, type_bracket)

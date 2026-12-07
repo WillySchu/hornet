@@ -1,8 +1,8 @@
 """Calls: everything written `name(...)` or `value.name(...)`.
 
 That is a call to a function, an extern, or a method; a builtin (`print`, `len`, `append`, `del`,
-`bytes`, `panic`, `format`, `wait`); the conversion of an integer to an enum; or a struct literal,
-which is told from a call only by what its name refers to.
+`bytes`, `panic`, `format`, `wait`, `send`, `recv`, `close`); the conversion of an integer to an enum;
+or a struct literal, which is told from a call only by what its name refers to.
 
 A call's arguments are expressions, so CallChecker is one part of the expression checker and calls
 back into the rest of it (Checker, below) for them. It keeps no state of its own."""
@@ -13,7 +13,8 @@ from ops import UnaryOp
 from parser import ArrayLiteral, Call, Field, Index, Node, Spread, Unary, Variable
 from scopes import display_name as shown
 from semantic.errors import SemanticError
-from typesys import BYTE_SLICE, INTEGER_TYPES, SCOPE_KINDS, StructInfo, Type, TypeKind
+from semantic.type_resolution import shared_part
+from typesys import BYTE_SLICE, INTEGER_TYPES, SCOPE_KINDS, StructInfo, SumTypeInfo, Type, TypeKind
 import typed_ast as typed
 
 
@@ -123,6 +124,8 @@ class CallChecker:
             return self.check_format_call(expr)
         if name == 'wait':
             return self.check_wait_call(expr)
+        if name in ('send', 'recv', 'close'):
+            return self.check_channel_call(expr)
         if name in self.decls.enums:
             return self.check_enum_conversion(expr, name)
         visible = expr.nid in self.module_set.qualified or self.checker.scope.resolve(expr.name) is not None
@@ -276,6 +279,51 @@ class CallChecker:
         if waited_type.kind == TypeKind.TASK:
             return waited_type.element_type
         return Type(TypeKind.SLICE, element_type=waited_type.element_type)
+
+    def check_channel_call(self, expr: Call) -> Type:
+        """`send(c, v)` (nothing), `recv(c)` (see receive_type), `close(c)` (nothing)."""
+        count = 2 if expr.name == 'send' else 1
+        if len(expr.args) != count or any(isinstance(arg, Spread) for arg in expr.args):
+            raise SemanticError(f"'{expr.name}' takes {'a channel and a value' if count == 2 else 'a channel'}, got "
+                                f"{len(expr.args)} argument(s)", expr)
+        chan_type = self.channel(expr.args[0], expr.name)
+        if expr.name == 'send':
+            self.check_sent(expr.args[1], chan_type)
+            return Type.VOID
+        return self.receive_type(chan_type, expr) if expr.name == 'recv' else Type.VOID
+
+    def channel(self, expr: Node, doing: str) -> Type:
+        """The type of `expr`, which `doing` (`send`, ...) needs to be a channel."""
+        chan_type = self.checker.check_expr(expr)
+        if chan_type.kind != TypeKind.CHAN:
+            raise SemanticError(f"'{doing}' takes a channel, got {chan_type}", expr)
+        return chan_type
+
+    def check_sent(self, value: Node, chan_type: Type) -> None:
+        """A value sent on a channel of `chan_type`: one of its element type, which (so far) shares no memory
+        with the sender."""
+        self._check_arg(value, chan_type.element_type, 2, "'send'")
+        shared = shared_part(chan_type.element_type, self.decls.structs, self.decls.sum_types)
+        if shared is not None:
+            holds = "" if shared == chan_type.element_type else f", which holds a {shared},"
+            raise SemanticError(
+                f"Can't send a {chan_type.element_type}{holds} on a channel: it would share memory with the sender "
+                f"-- what is sent can't hold a slice, dict, or pointer yet", value)
+
+    def receive_type(self, chan_type: Type, node: Node) -> Type:
+        """What receiving from a channel of `chan_type` gives: a sum, unnamed, of its element (or each of its
+        element's variants), then `closed`, for once the channel is closed and nothing is left in it."""
+        element = chan_type.element_type
+        variants = list(self.decls.sum_types[element.sum_type_name].variants) if element.kind == TypeKind.SUM \
+            else [element]
+        if Type.CLOSED in variants:
+            raise SemanticError(f"Receiving from a {chan_type} would give `closed` both as a value and as the "
+                                f"channel's being closed -- send a sum without `closed`", node)
+        variants.append(Type.CLOSED)
+        # (Keyed by the variants, and shown as them: the key's part after its last '$' is what Type prints.)
+        name = '|'.join(map(repr, variants)) + '$' + ' | '.join(map(str, variants))
+        self.decls.sum_types.setdefault(name, SumTypeInfo(name, variants))
+        return Type(TypeKind.SUM, sum_type_name=name)
 
     def check_panic_call(self, expr: Call) -> Type:
         """`panic(message)`: report a str with the call's position and abort."""
