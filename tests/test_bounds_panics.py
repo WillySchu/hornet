@@ -1,5 +1,5 @@
 """A failed bounds check says what it compared: `index out of bounds: index 7, length 3`, and for
-`a[start:end]` which bound was past the length (a slice's capacity) or that they were out of order.
+`a[start:end]` which bound was past the length or that they were out of order.
 The values are read from wherever they live when the check fails."""
 
 import pytest
@@ -28,10 +28,10 @@ SETUP = (
     ("len(arr[:two + 2])", "slice bounds out of range: end 4, length 3"),
     ("len(arr[two:two - 1])", "slice bounds out of range: start 2, end 1"),
     ("len(s[two:two * 4])", "slice bounds out of range: end 8, length 5"),
-    ("len(part[two + 3:])", "slice bounds out of range: start 5, capacity 4"),   # a slice may grow to its capacity
-    ("len(part[:two + 3])", "slice bounds out of range: end 5, capacity 4"),
-    ("len(part[two + 1:two])", "slice bounds out of range: start 3, end 2"),
-    ("len(part[two - 3:])", "slice bounds out of range: start -1, capacity 4"),
+    ("len(part[two + 1:])", "slice bounds out of range: start 3, length 2"),   # its length, not its capacity
+    ("len(part[:two + 1])", "slice bounds out of range: end 3, length 2"),
+    ("len(part[two:two - 1])", "slice bounds out of range: start 2, end 1"),
+    ("len(part[two - 3:])", "slice bounds out of range: start -1, length 2"),
 ])
 def test_a_failed_check_says_what_it_compared(expression, message):
     assert_program_panics(SETUP + f"    return {expression}\n", message)

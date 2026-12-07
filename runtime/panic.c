@@ -41,21 +41,13 @@ void hornet_panic_enum_value(const char *msg, int64_t value, int64_t count) {
     hornet__panic_end();
 }
 
-// `a[start:end]`: a bound past the length (of a slice: its capacity), or the two out of order.
+// `a[start:end]`: a bound past the length, or the two out of order.
 void hornet_panic_slice_start(const char *msg, int64_t start, int64_t length) {
     hornet_panic_with(msg, "start", start, "length", length);
 }
 
 void hornet_panic_slice_end(const char *msg, int64_t end, int64_t length) {
     hornet_panic_with(msg, "end", end, "length", length);
-}
-
-void hornet_panic_slice_start_capacity(const char *msg, int64_t start, int64_t capacity) {
-    hornet_panic_with(msg, "start", start, "capacity", capacity);
-}
-
-void hornet_panic_slice_end_capacity(const char *msg, int64_t end, int64_t capacity) {
-    hornet_panic_with(msg, "end", end, "capacity", capacity);
 }
 
 void hornet_panic_slice_order(const char *msg, int64_t start, int64_t end) {

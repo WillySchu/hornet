@@ -11848,34 +11848,34 @@ class TestSliceBoundsChecking:
 # Slice parameters and return values
 # ---------------------------------------------------------------------------
 
-class TestCapAwareSlicing:
-    """Re-slicing may extend up to the capacity, as in Go."""
+class TestReslicing:
+    """Re-slicing stays within the length: what is past it, up to the capacity, isn't reached."""
     pytestmark = GCC_SKIP
 
-    def test_reslice_extends_beyond_len_but_within_cap(self):
+    def test_reslice_within_len(self):
         assert_exit_code(
             "    [5]int arr = [1, 2, 3, 4, 5]\n"
-            "    []int s = arr[0:2]\n"
-            "    []int t = s[0:5]\n"
-            "    return t[0] + t[1] + t[2] + t[3] + t[4]",
-            15,
+            "    []int s = arr[1:4]\n"
+            "    []int t = s[1:3]\n"
+            "    return t[0] + t[1]",
+            3 + 4,
         )
 
-    def test_extending_beyond_cap_still_aborts(self):
+    def test_extending_beyond_len_aborts_though_within_cap(self):
         assert_crashes_with_sigabrt(
             "    [5]int arr = [1, 2, 3, 4, 5]\n"
             "    []int s = arr[0:2]\n"
-            "    []int t = s[0:6]\n"
+            "    []int t = s[0:3]\n"
             "    return 0"
         )
 
-    def test_reslice_starting_partway_through_inherits_remaining_capacity(self):
+    def test_a_truncated_slice_appends_into_its_storage(self):
         assert_exit_code(
             "    [5]int arr = [1, 2, 3, 4, 5]\n"
             "    []int s = arr[1:2]\n"
-            "    []int t = s[0:4]\n"
-            "    return t[0] + t[1] + t[2] + t[3]",
-            2 + 3 + 4 + 5,
+            "    s = append(s, 9)\n"
+            "    return arr[2] + len(s)",
+            9 + 2,
         )
 
     def test_omitted_high_still_defaults_to_len_not_cap(self):

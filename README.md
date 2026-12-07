@@ -713,7 +713,7 @@ A slice is never `none`. An uninitialized slice is empty, as are `[]` and `[]int
 
 A literal's type may be any array or slice type, pointers included: `[2][1]*P[[&p], [&q]]`. (Those tokens could also be an indexed literal times an index, `[x][0] * ys[1]`; they are read as the typed literal, and an indexed literal needs its type anyway: `[1]int[x][0] * ys[1]`.)
 
-Indexing and slicing are bounds checked at runtime; a failed check's panic says what it compared (`index out of bounds: index 7, length 3`). A slice of a slice may extend up to its capacity.
+Indexing and slicing are bounds checked at runtime; a failed check's panic says what it compared (`index out of bounds: index 7, length 3`). A slice of a slice stays within its length.
 
 Appending may allocate a new backing store:
 

@@ -149,8 +149,7 @@ class IRBoundsCheck:
 @dataclass
 class IRSliceBoundsCheck:
     """Panic if unsigned value > bound. `part` says which check of `a[start:end]` this is: its start
-    or its end against the length (or, slicing a slice, its capacity), or ('order') its start
-    against its end."""
+    or its end against the length, or ('order') its start against its end."""
     value: IRValue
     bound: IRValue
     where: Optional[str] = field(default=None, compare=False, repr=False)
@@ -158,9 +157,7 @@ class IRSliceBoundsCheck:
 
     message = "slice bounds out of range"
     ROUTINES = {
-        'start': "hornet_panic_slice_start", 'end': "hornet_panic_slice_end",
-        'start capacity': "hornet_panic_slice_start_capacity", 'end capacity': "hornet_panic_slice_end_capacity",
-        'order': "hornet_panic_slice_order",
+        'start': "hornet_panic_slice_start", 'end': "hornet_panic_slice_end", 'order': "hornet_panic_slice_order",
     }
 
     @property

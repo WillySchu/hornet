@@ -894,11 +894,9 @@ class TypedFunctionBuilder:
         read_ir, ptr, length = self.read_str(address)
         return ir + read_ir, ptr, length
 
-    def bounds(self, e: t.SliceOf, length, limit=None) -> tuple:
-        """(IR checking low <= high <= limit, low, high) for `x[low:high]`; high defaults to the
-        length, and the limit (a slice's capacity) to the length."""
-        against = '' if limit is None else ' capacity'  # what a failed check names the limit
-        limit = length if limit is None else limit
+    def bounds(self, e: t.SliceOf, length) -> tuple:
+        """(IR checking low <= high <= length, low, high) for `x[low:high]`; high defaults to the
+        length."""
         ir = []
         if e.low is not None:
             low_ir, low = self.value(e.low)
@@ -911,8 +909,8 @@ class TypedFunctionBuilder:
         else:
             high = length
         return ir + [
-            IRSliceBoundsCheck(value=low, bound=limit, where=e.where, part='start' + against),
-            IRSliceBoundsCheck(value=high, bound=limit, where=e.where, part='end' + against),
+            IRSliceBoundsCheck(value=low, bound=length, where=e.where, part='start'),
+            IRSliceBoundsCheck(value=high, bound=length, where=e.where, part='end'),
             IRSliceBoundsCheck(value=low, bound=high, where=e.where, part='order')
         ], low, high
 
@@ -974,8 +972,8 @@ class TypedFunctionBuilder:
 
     def slice_between(self, e: t.SliceOf, ptr, length, cap) -> tuple:
         """(IR, ptr, len, cap) of `e`, the part between its bounds of the storage at `ptr`."""
-        # A slice may extend up to the capacity, as in Go (an array's is its length).
-        bounds_ir, low, high = self.bounds(e, length, cap if e.kind == 'slice' else None)
+        # (Only to the length, not the capacity: what is past it is set by no one, and depends on how slices grow.)
+        bounds_ir, low, high = self.bounds(e, length)
         width = self.width(e.type.element_type)
         scaled = self.temp(Type.INT)
         new_ptr = self.temp()

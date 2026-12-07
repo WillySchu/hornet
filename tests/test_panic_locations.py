@@ -36,7 +36,7 @@ CASES = [
     ("    [3]int a = [1, 2, 3]\n    int i = 5\n    return (a[0] +\n            a[i])\n",
      "12:13: index out of bounds: index 5, length 3"),
     ("    []int xs = [1, 2, 3]\n    int n = 9\n    []int t = xs[1:n]\n    return len(t)\n",
-     "11:15: slice bounds out of range: end 9, capacity 3"),
+     "11:15: slice bounds out of range: end 9, length 3"),
     ("    *int p = none\n    return *p\n", "10:12: dereference of none"),
     ("    *P p = none\n    return p.x\n", "10:12: dereference of none"),
     ("    *P p = none\n    p.bump()\n    return 0\n", "4:9: dereference of none"),  # inside the method
