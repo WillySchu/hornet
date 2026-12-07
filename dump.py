@@ -12,9 +12,9 @@ from enum import Enum
 import parser as syntax
 import typed_ast
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRSafepoint, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRFunctionAddress,
-    IRJump, IRLabel, IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRProgram, IRReturn, IRSliceBoundsCheck,
-    IRStaticDataAddress, IRStore, IRUnOp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRSafepoint, IRCall, IRCast, IRConst, IRCopy, IRFlag, IRFunction,
+    IRFunctionAddress, IRJump, IRLabel, IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRProgram, IRReturn,
+    IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp,
 )
 from ir.program_builder import build_ir_program
 from lexer import TokenType, lex
@@ -143,6 +143,8 @@ def _operand(value) -> str:
     """`t3` for a Temp; a constant's value, with its type unless that is int."""
     if isinstance(value, IRConst):
         return str(value.value) if value.type == Type.INT else f"{value.value}:{value.type}"
+    if isinstance(value, IRFlag):
+        return 'cancelled' + (' (a loop)' if value.loop else '')
     return f"t{value.id}"
 
 
@@ -191,7 +193,7 @@ def _instruction(instr) -> str:
     elif isinstance(instr, IRBoundsCheck):
         text = f"check {_operand(instr.index)} < {_operand(instr.length)}"
     elif isinstance(instr, IRSafepoint):
-        text = "safepoint"
+        text = "safepoint" + (f" (cancelled: {instr.cancel})" if instr.cancel else '')
     elif isinstance(instr, IRSliceBoundsCheck):
         text = f"check {_operand(instr.value)} <= {_operand(instr.bound)}"
     elif isinstance(instr, IRJump):

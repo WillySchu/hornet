@@ -46,6 +46,7 @@ EXPECTED_EXIT_CODES = {
     'binary_trees': 10,  # many short-lived heap trees and one long-lived: allocation and collection
     'spawn_join': 3,  # 200,000 short tasks, a thousand at a time in a group: spawning, switching, and joining
     'chan_pipeline': 96,  # a million values through buffered and unbuffered channels, and selects
+    'task_ping': 64,  # a counter passed between two tasks a million times: a switch each pass
 }
 
 # How many times each benchmark's compiled binary is run. A register wrongly shared between two

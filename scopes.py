@@ -34,7 +34,8 @@ from parser import (
 
 # The builtin functions (semantic/calls.py's check_call). No declaration or named import may take one of
 # these names, in any file: it would stand in for the builtin there.
-BUILTIN_FUNCTION_NAMES = {'print', 'len', 'append', 'del', 'bytes', 'panic', 'format', 'wait', 'send', 'recv', 'close'}
+BUILTIN_FUNCTION_NAMES = {
+    'print', 'len', 'append', 'del', 'bytes', 'panic', 'format', 'wait', 'cancel', 'send', 'recv', 'close'}
 
 
 class MergeError(CompileError):

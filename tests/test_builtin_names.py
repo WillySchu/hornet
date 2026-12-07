@@ -19,7 +19,7 @@ def _analyze(tmp_path, **files):
 
 def test_the_builtins():
     assert BUILTIN_FUNCTION_NAMES == {
-        'print', 'len', 'append', 'del', 'bytes', 'panic', 'format', 'wait', 'send', 'recv', 'close'}
+        'print', 'len', 'append', 'del', 'bytes', 'panic', 'format', 'wait', 'cancel', 'send', 'recv', 'close'}
 
 
 @pytest.mark.parametrize("declaration", [

@@ -13,10 +13,11 @@ from escape_analysis import analyze_array_escapes, is_heap_allocated, literal_on
 from ir.panics import PanicBlocks, located, message_label
 from ir.typedesc import type_descriptor
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRConst, IRCopy, IRFunction, IRFunctionAddress, IRJump, IRLabel,
-    IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp,
-    Temp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRConst, IRCopy, IRFlag, IRFunction, IRFunctionAddress, IRJump,
+    IRLabel, IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore,
+    IRUnOp, Temp,
 )
+from ir.tasks import PARKING_ROUTINES, is_spawn_entry
 from ops import BinaryOp, UnaryOp
 from typesys import (
     DICT_HEADER_SIZE, DICT_HOLDS_POINTERS_FIELD, DICT_KEY_OFFSET_FIELD, DICT_STRIDE_FIELD, DICT_VALUE_OFFSET_FIELD,
@@ -161,11 +162,21 @@ class TypedFunctionBuilder:
         self.storage = {}  # symbol id -> (Temp or None, heap)
         self.loops = []  # (continue label, end label, how many blocks were open around the loop)
         self.deferred = []  # for each open block, innermost last: the calls deferred in it so far
+        # A cancelled task returns after any call that can park (ir/tasks.py drops the checks after calls
+        # of functions that can't), by a way out for what is deferred there; a spawn's own function
+        # checks only before its call, which gives the zero value if cancelled. Main's task never is.
+        self.result_type = fn.return_type
+        self.checks = self.ir_program.spawns and not is_spawn_entry(fn.name) and fn.name != 'main'  # (never cancelled)
+        self.cancelling = False  # building a way out: no checks, and a join cancels first
+        self.exits, self.exit_ir = {}, []
         ir = self.params(fn)
+        if self.ir_program.spawns and is_spawn_entry(fn.name):
+            ir += self.cancelled_before_starting(fn)
         ir += self.block(fn.body)
         if not ir or not isinstance(ir[-1], (IRBranch, IRJump, IRReturn)):
             ir.append(IRReturn(value=None))
-        ir_fn.body = [_without_enum_types(instr) for instr in ir + self.panics.blocks()]
+        ir_fn.exits_at = len(ir)
+        ir_fn.body = [_without_enum_types(instr) for instr in ir + self.exit_ir + self.panics.blocks()]
         ir_fn.params = _as_int32(ir_fn.params)
         ir_fn.return_type = _as_int32(ir_fn.return_type)
         return ir_fn
@@ -351,6 +362,71 @@ class TypedFunctionBuilder:
 
     # -- statements
 
+    # -- cancellation
+
+    def cancel_check(self, loop: bool = False) -> list:
+        """A branch to the way out for what is deferred here, taken if the task is to return."""
+        go_on = self.ids.new_label("not_cancelled")
+        return [IRBranch(IRFlag(loop), self.way_out(), go_on), IRLabel(go_on)]
+
+    def checked(self, ir: list) -> list:
+        """`ir` with a check after each call in it that can park and has none yet."""
+        out = []
+        for i, instr in enumerate(ir):
+            out.append(instr)
+            checked = i + 1 < len(ir) and isinstance(ir[i + 1], IRBranch) and isinstance(ir[i + 1].cond, IRFlag)
+            if isinstance(instr, IRCall) and not checked and (
+                    instr.name in PARKING_ROUTINES or instr.name in self.ir_program.own):
+                out += self.cancel_check()
+        return out
+
+    def way_out(self) -> str:
+        """The label of the way out of the function for a cancelled task from here, made on first use: the
+        calls deferred in the blocks open here, with the checks off (each join cancelling first), then
+        a return of the zero value."""
+        key = tuple(call for calls in self.deferred for call in calls)  # (the same calls, the same way out)
+        if key not in self.exits:
+            label = self.ids.new_label("cancelled")
+            self.exits[key] = label
+            self.cancelling = True
+            shield = [IRCall(dst=None, name='hornet__shield', args=[IRConst(n, Type.INT64)]) for n in (1, -1)]
+            ir = [IRLabel(label), shield[0]] + self.leave(0) + [shield[1]] + self.zero_return()
+            self.cancelling = False
+            self.ir_fn.exits.append((label, len(ir)))
+            self.exit_ir += ir
+        return self.exits[key]
+
+    def zero_return(self) -> list:
+        """A return of the function's result type's zero value."""
+        type_ = self.result_type
+        if _valueless(type_):
+            return [IRReturn(value=None)]
+        if type_.kind == TypeKind.CHAN:
+            ir, channel = self.make_chan(type_, IRConst(0, Type.INT), None)
+            return ir + [IRReturn(value=channel)]
+        if _scalar(type_):
+            return [IRReturn(value=IRConst(0, type_))]
+        hidden, address = self.temp(), self.temp()
+        return [IRLocalAddress(dst=address, slot=self.ir_fn.hidden_return_ptr_slot),
+                IRLoad(dst=hidden, address=address)] + self.zero_into(hidden, type_) + [IRReturn(value=None)]
+
+    def cancelled_before_starting(self, fn: t.Function) -> list:
+        """A spawn's own function, first: if its task was cancelled before it ever ran, the zero value as
+        its result (if it has one), and nothing else."""
+        start, out = self.ids.new_label("not_cancelled"), self.ids.new_label("cancelled")
+        stored = fn.body[0]
+        zero = []
+        if isinstance(stored, t.Assign):
+            address_ir, address = self.place_address(stored.target)
+            zero = address_ir + self.zero_into(address, stored.target.type)
+        return [IRBranch(IRFlag(), out, start), IRLabel(out)] + zero + [IRReturn(value=None), IRLabel(start)]
+
+    def loop_body(self, statements) -> list:
+        """A loop's body, after a check for a cancelled task, which its safepoint takes over."""
+        return (self.cancel_check(loop=True) if self.checks else []) + self.block(statements)
+
+    # -- statements
+
     def block(self, statements) -> list:
         """A block's statements, then the calls deferred in it, for when its end is reached."""
         self.deferred.append([])
@@ -364,14 +440,24 @@ class TypedFunctionBuilder:
 
     def leave(self, outermost: int) -> list:
         """The deferred calls of the open blocks from the innermost out to block number `outermost`,
-        each block's last deferred first: what leaving those blocks from here does."""
-        ir = []
-        for calls in reversed(self.deferred[outermost:]):
-            for call in reversed(calls):
+        each block's last deferred first: what leaving those blocks from here does. While each is made,
+        what is deferred is what is still to run (a join's own too: cancelled while it waits, it is
+        cancelled and joined on the way out), for the checks in it."""
+        ir, open_blocks = [], self.deferred
+        for b in reversed(range(outermost, len(open_blocks))):
+            calls = open_blocks[b]
+            for k in reversed(range(len(calls))):
+                call = calls[k]
+                self.deferred = open_blocks[:b] + [calls[:k + isinstance(call, t.Join)]]
                 ir += self.statement(t.ExprStmt(call, line=call.line, col=call.col, file=call.file))
+        self.deferred = open_blocks
         return ir
 
     def statement(self, s) -> list:
+        ir = self.statement_itself(s)
+        return self.checked(ir) if self.checks and not self.cancelling else ir
+
+    def statement_itself(self, s) -> list:
         if isinstance(s, t.Declare):
             return self.initialize(s.symbol, s.init)
         if isinstance(s, t.Assign):
@@ -437,7 +523,7 @@ class TypedFunctionBuilder:
         if isinstance(s, t.While):
             start, body, end = (self.ids.new_label(x) for x in ("while_start", "while_body", "while_end"))
             self.loops.append((start, end, len(self.deferred)))
-            body_ir = self.block(s.body)
+            body_ir = self.loop_body(s.body)
             self.loops.pop()
             return [IRJump(start), IRLabel(start)] + self.branch(s.cond, body, end) + [IRLabel(body)] + body_ir + [
                 IRJump(start), IRLabel(end)]
@@ -445,7 +531,7 @@ class TypedFunctionBuilder:
             start, body, step, end = (self.ids.new_label(x) for x in ("for_start", "for_body", "for_step", "for_end"))
             ir = self.statement(s.init) if s.init is not None else []
             self.loops.append((step, end, len(self.deferred)))
-            body_ir = self.block(s.body)
+            body_ir = self.loop_body(s.body)
             self.loops.pop()
             return ir + [
                 IRJump(start),
@@ -1076,10 +1162,14 @@ class TypedFunctionBuilder:
             group = self.temp(e.type)
             typed = IRConst(int(e.type.element_type is not None), Type.INT64)
             return [IRCall(dst=group, name='hornet_group_new', args=[typed])], group
-        if isinstance(e, t.Join) or isinstance(e, t.Wait) and e.type == Type.VOID:
+        if isinstance(e, (t.Join, t.Cancel)) or isinstance(e, t.Wait) and e.type == Type.VOID:
             ir, record = self.value(e.value)
-            name = 'hornet_join' if e.value.type.kind == TypeKind.TASK else 'hornet_group_join'
-            return ir + [IRCall(dst=None, name=name, args=[record])], None
+            task = e.value.type.kind == TypeKind.TASK
+            cancel = [IRCall(dst=None, name='hornet_cancel' if task else 'hornet_group_cancel', args=[record])]
+            if isinstance(e, t.Cancel):
+                return ir + cancel, None
+            join = [IRCall(dst=None, name='hornet_join' if task else 'hornet_group_join', args=[record])]
+            return ir + (cancel if isinstance(e, t.Join) and self.cancelling else []) + join, None
         if isinstance(e, t.Wait) and _scalar(e.type):
             ir, address = self.waited(e)
             loaded = self.temp(e.type)
@@ -1600,7 +1690,7 @@ class TypedFunctionBuilder:
             ir += self.initialize_scalar(bindings.pop(0), i)
         ir += self.bind_from(bindings[0], element)
         self.loops.append((step, end, len(self.deferred)))
-        ir += self.block(s.body)
+        ir += self.loop_body(s.body)
         self.loops.pop()
         return ir + [
             IRJump(step),
@@ -1624,7 +1714,7 @@ class TypedFunctionBuilder:
             IRBranch(cond=closed, true_label=end, false_label=body), IRLabel(body),
         ] + self.bind_from(s.bindings[0], slot)
         self.loops.append((start, end, len(self.deferred)))
-        ir += self.block(s.body)
+        ir += self.loop_body(s.body)
         self.loops.pop()
         return ir + [IRJump(start), IRLabel(end)]
 
@@ -1641,7 +1731,7 @@ class TypedFunctionBuilder:
               IRCast(dst=member, src=i)]
         ir += self.initialize_scalar(s.binding, member)
         self.loops.append((step, end, len(self.deferred)))
-        ir += self.block(s.body)
+        ir += self.loop_body(s.body)
         self.loops.pop()
         return ir + [
             IRJump(step),
@@ -1685,7 +1775,7 @@ class TypedFunctionBuilder:
             value_ir, value_address = self.offset(bucket, value_offset)
             ir += value_ir + self.bind_from(s.bindings[1], value_address)
         self.loops.append((step, end, len(self.deferred)))
-        ir += self.block(s.body)
+        ir += self.loop_body(s.body)
         self.loops.pop()
         return ir + [
             IRJump(step),

@@ -122,7 +122,7 @@ class CallChecker:
             return self.check_panic_call(expr)
         if name == 'format':
             return self.check_format_call(expr)
-        if name == 'wait':
+        if name in ('wait', 'cancel'):
             return self.check_wait_call(expr)
         if name in ('send', 'recv', 'close'):
             return self.check_channel_call(expr)
@@ -265,16 +265,17 @@ class CallChecker:
     def check_wait_call(self, expr: Call) -> Type:
         """`wait(t)`: when the task is done, what its function returned (nothing, for a `task`). `wait(g)`:
         when every task spawned into the group so far is done, their results in the order they were
-        spawned (nothing, for a `group`)."""
+        spawned (nothing, for a `group`). `cancel(t)`, `cancel(g)`: nothing."""
+        name = expr.name
         if len(expr.args) != 1 or isinstance(expr.args[0], Spread):
-            raise SemanticError(f"'wait' takes one task or group, got {len(expr.args)} argument(s)", expr)
+            raise SemanticError(f"'{name}' takes one task or group, got {len(expr.args)} argument(s)", expr)
         waited = expr.args[0]
         if isinstance(waited, Variable):
             self.checker.context.handed.add(waited.nid)
         waited_type = self.checker.check_expr(waited)
         if waited_type.kind not in SCOPE_KINDS:
-            raise SemanticError(f"'wait' takes a task or a group, got {waited_type}", waited)
-        if waited_type.element_type is None:
+            raise SemanticError(f"'{name}' takes a task or a group, got {waited_type}", waited)
+        if waited_type.element_type is None or name == 'cancel':
             return Type.VOID
         if waited_type.kind == TypeKind.TASK:
             return waited_type.element_type

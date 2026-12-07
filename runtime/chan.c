@@ -6,7 +6,8 @@
 // A waiting task's waiter is in its own C frame (or, in a select, in the cases the compiled code made in
 // its frame), and so is where the value comes from or goes: a parked task's frames stay where they are,
 // and the collector finds what is there on its stack. A task that gives a waiter what it waits for takes
-// it out of the queue (in a select, out of every queue it is in) and readies its task.
+// it out of the queue (in a select, out of every queue it is in) and readies its task. So does a cancel,
+// with nothing done: the routine returns at once, and the compiled code returns.
 #include "internal.h"
 
 struct hornet_waiter {
@@ -15,8 +16,8 @@ struct hornet_waiter {
     struct hornet_waiter *next, *prev;
     struct hornet_chan *chan;  // whose queue it is in; NULL once out
     struct hornet_case *cases;  // a select's: its cases (each with a waiter), and how many; else NULL
-    int64_t count;
-    int64_t outcome;  // what it got: 1 taken; 2 its channel closed
+    int64_t count;  // (else whether it sends)
+    int64_t outcome;  // what it got: 1 taken; 2 its channel closed; 3 its task cancelled
 };
 
 // One of a select's arms, as the compiled code lays it out in its frame (ir/typed_builder.py's _CASE_*).
@@ -89,6 +90,14 @@ static void hornet_wake(struct hornet_waiter *waiter, int64_t outcome, int sendi
     hornet__ready(waiter->task);
 }
 
+void hornet__chan_interrupt(struct hornet_waiter *waiter) {
+    hornet_wake(waiter, 3, waiter->cases == NULL && waiter->count);
+}
+
+const char *hornet__waiter_made(const struct hornet_waiter *waiter) {
+    return waiter != NULL && waiter->cases == NULL && waiter->chan != NULL ? waiter->chan->made : NULL;
+}
+
 // `chan[T](n)`: a new channel, with room for `capacity` values of `size` bytes each.
 void *hornet_chan_new(int64_t capacity, int64_t size, int64_t holds_pointers, const char *made) {
     if (capacity < 0) {
@@ -157,12 +166,12 @@ static int hornet_try_receive(struct hornet_chan *chan, void *value) {
 
 // `send(c, v)`, `v` being at `value`: once a receiver takes it, or it is in the buffer.
 void hornet_send(struct hornet_chan *chan, const void *value, const char *at) {
-    if (hornet_try_send(chan, value, at)) {
+    if (hornet_try_send(chan, value, at) || HORNET_INTERRUPTED()) {  // (cancelled: no waiting)
         return;
     }
-    struct hornet_waiter waiter = {.task = hornet__running_task(), .value = (void *)value};
+    struct hornet_waiter waiter = {.task = hornet__running_task(), .value = (void *)value, .count = 1};
     hornet_enqueue(&chan->senders, chan, &waiter);
-    hornet__park(HORNET_BLOCKED_SENDING, at, chan->made);
+    hornet__park(HORNET_BLOCKED_SENDING, at, &waiter);
     if (waiter.outcome == 2) {
         hornet_closed_panic(at, "send on a closed channel");
     }
@@ -171,13 +180,13 @@ void hornet_send(struct hornet_chan *chan, const void *value, const char *at) {
 // `recv(c)`: a value, put at `value` (0), or, the channel being closed and empty, nothing (1).
 int64_t hornet_recv(struct hornet_chan *chan, void *value, const char *at) {
     int done = hornet_try_receive(chan, value);
-    if (done) {
-        return done == 2;
+    if (done || HORNET_INTERRUPTED()) {
+        return done != 1;
     }
     struct hornet_waiter waiter = {.task = hornet__running_task(), .value = value};
     hornet_enqueue(&chan->receivers, chan, &waiter);
-    hornet__park(HORNET_BLOCKED_RECEIVING, at, chan->made);
-    return waiter.outcome == 2;
+    hornet__park(HORNET_BLOCKED_RECEIVING, at, &waiter);
+    return waiter.outcome != 1;
 }
 
 // `close(c)`: whoever waits to receive gets closed, and whoever waits to send panics.
@@ -213,7 +222,7 @@ int64_t hornet_select(struct hornet_case *cases, int64_t count, int64_t has_else
             return visit[k];
         }
     }
-    if (has_else) {
+    if (has_else || HORNET_INTERRUPTED()) {
         return -1;
     }
     struct hornet_task *self = hornet__running_task();
@@ -222,7 +231,10 @@ int64_t hornet_select(struct hornet_case *cases, int64_t count, int64_t has_else
         *waiter = (struct hornet_waiter){.task = self, .value = cases[i].value, .cases = cases, .count = count};
         hornet_enqueue(cases[i].kind ? &cases[i].chan->senders : &cases[i].chan->receivers, cases[i].chan, waiter);
     }
-    hornet__park(HORNET_BLOCKED_SELECTING, at, NULL);
+    hornet__park(HORNET_BLOCKED_SELECTING, at, &cases[0].waiter);
+    if (cases[0].waiter.outcome == 3) {
+        return -1;
+    }
     for (int64_t i = 0; i < count; i++) {
         if (cases[i].waiter.outcome != 0) {
             if (cases[i].kind && cases[i].waiter.outcome == 2) {

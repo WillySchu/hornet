@@ -227,7 +227,7 @@ class ExpressionChecker:
         if self.facts.decls[expr.nid] is None:
             self.facts.const_refs[expr.nid] = self.const_key(expr.name)
         if t.kind in SCOPE_KINDS and expr.nid not in self.context.handed:
-            uses = f"waited for (`wait({expr.name})`)"
+            uses = f"waited for (`wait({expr.name})`), cancelled"
             if t.kind == TypeKind.GROUP:
                 uses = f"spawned into (`spawn f() in {expr.name}`), " + uses
             kind = t.kind.name.lower()

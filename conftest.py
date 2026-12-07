@@ -4,11 +4,15 @@ Rosetta 2) and the slow tests (benchmark reruns and runner, scrambled formatter 
 sanitizers). HORNET_E2E_TARGETS overrides the targets in any tier. `--gc-stress`, with either of the
 last two: every program built and run collects garbage before each allocation and poisons what it
 frees (HORNET_GC_STRESS, HORNET_GC_POISON: runtime/heap.c), to show a pointer the collector missed. (Every
-10th allocation under qemu and Wine: tests/targets.py.)"""
+10th allocation under qemu and Wine: tests/targets.py.) `--sched-stress`, likewise: every program's tasks
+run in an order at random, from a seed made from the test's id and HORNET_SCHED_SEED_BASE (default 0), so
+that one test gives one order each run (HORNET_SCHED_STRESS, HORNET_SCHED_SEED: runtime/safepoint.c). A
+test marked `fixed_order` checks the order tasks run in, as a seed gives it without stress: in every tier."""
 
 import inspect
 import os
 import re
+import zlib
 
 import pytest
 
@@ -30,6 +34,8 @@ def pytest_addoption(parser):
     group.addoption('--full', action='store_true', help='Every runnable target, and the slow tests')
     parser.addoption('--gc-stress', action='store_true',
                      help='Collect garbage before every allocation of every program run, and poison what is freed')
+    parser.addoption('--sched-stress', action='store_true',
+                     help="Run every program's tasks in an order at random, from a seed for each test")
 
 
 def pytest_configure(config):
@@ -41,11 +47,27 @@ def pytest_configure(config):
             raise pytest.UsageError('--gc-stress runs programs, which --quick does not')
         os.environ['HORNET_GC_STRESS'] = '1'  # inherited by every program the tests run, through qemu and Wine
         os.environ['HORNET_GC_POISON'] = '1'
+    if config.getoption('sched_stress'):
+        if tier == 'quick':
+            raise pytest.UsageError('--sched-stress runs programs, which --quick does not')
+        os.environ['HORNET_SCHED_STRESS'] = '1'
     os.environ['HORNET_TEST_TIER'] = tier  # read by tests/targets.py; inherited by xdist workers
     config.addinivalue_line('markers', 'e2e: builds and runs programs (skipped by --quick)')
     config.addinivalue_line('markers', 'slow: run only by --full')
+    config.addinivalue_line('markers', 'fixed_order: checks the order tasks run in (a seed\'s, without stress)')
     if tier == 'quick':
         _forbid_building()
+
+
+@pytest.fixture(autouse=True)
+def _sched_seed(request, monkeypatch):
+    """Under --sched-stress, the test's own seed; for a `fixed_order` test, a seed alone, in every tier."""
+    if request.node.get_closest_marker('fixed_order'):
+        monkeypatch.delenv('HORNET_SCHED_STRESS', raising=False)
+        monkeypatch.setenv('HORNET_SCHED_SEED', '1')
+    elif os.environ.get('HORNET_SCHED_STRESS'):
+        base = int(os.environ.get('HORNET_SCHED_SEED_BASE', '0'))
+        monkeypatch.setenv('HORNET_SCHED_SEED', str(zlib.crc32(request.node.nodeid.encode()) + base))
 
 
 # Helpers that build or run programs; a test (or module helper) that mentions one is end-to-end.

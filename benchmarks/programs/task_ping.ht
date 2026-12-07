@@ -1,0 +1,17 @@
+# A counter passed back and forth between two tasks over unbuffered channels, a million times: each pass
+# a switch from one task to the other, and what a switch costs.
+def bounce(chan[int] inbox, chan[int] outbox):
+    for v in inbox:
+        send(outbox, v + 1)
+
+def int main():
+    chan[int] there
+    chan[int] back
+    task t = spawn bounce(there, back)
+    int n = 0
+    while n < 1000000:
+        send(there, n)
+        if recv(back) is int as got:
+            n = got + 1
+    cancel(t)  # (waiting for the next value, which never comes)
+    return n % 256

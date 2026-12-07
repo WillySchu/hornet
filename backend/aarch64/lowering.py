@@ -17,8 +17,9 @@ from backend.errors import CodegenError
 from ir.cfg import uses
 from ir.panics import located
 from ir.ir import (
-    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRCopy, IRConst, IRFunctionAddress, IRJump, IRLabel, IRLoad,
-    IRLocalAddress, IRMove, IRReturn, IRSafepoint, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp, Temp,
+    IRBinOp, IRBoundsCheck, IRBranch, IRCall, IRCast, IRCopy, IRConst, IRFlag, IRFunctionAddress, IRJump, IRLabel,
+    IRLoad, IRLocalAddress, IRMove, IRReturn, IRSafepoint, IRSliceBoundsCheck, IRStaticDataAddress, IRStore, IRUnOp,
+    Temp,
 )
 from ops import BinaryOp, UnaryOp
 from typesys import Type, is_wide_type, type_byte_width
@@ -259,16 +260,21 @@ class Selector:
         else:
             self.emit('sxtw', dst, src.w)
 
+    def _flag_set(self, flag: str, target: str) -> list:
+        """A branch to `target` if the runtime's byte `flag` is set (read in x16, scratch between instructions)."""
+        return [Instr('adrp', (SCRATCH_A.x, GlobalPage(flag))), Instr('ldrb', (SCRATCH_A.w, SymMem(SCRATCH_A.x, flag))),
+                Instr('cbnz', (SCRATCH_A.w, LabelRef(target)))]
+
     def _safepoint(self, instr: IRSafepoint) -> None:
-        """The flag's check (in x16, scratch between instructions), branching to a call placed after
-        the function's code; the routine it calls keeps every register, and every function has
-        saved its link register, so nothing here moves."""
+        """The flag's check, branching to a call placed after the function's code; the routine it calls keeps
+        every register, and every function has saved its link register, so nothing here moves. Then, for
+        a loop's, to the way out if the task is to return."""
         slow, back = instr.slow, instr.back
-        self.emit('adrp', SCRATCH_A.x, GlobalPage('hornet_preempt'))
-        self.emit('ldrb', SCRATCH_A.w, SymMem(SCRATCH_A.x, 'hornet_preempt'))
-        self.emit('cbnz', SCRATCH_A.w, LabelRef(slow))
+        self.out.extend(self._flag_set('hornet_preempt', slow))
         self.out.append(LabelDef(back))
-        self.host.fail_blocks.append([LabelDef(slow), Call('hornet__safepoint_stub'), Instr('b', (LabelRef(back),))])
+        cancel = self._flag_set('hornet_cancelled', instr.cancel) if instr.cancel else []
+        self.host.fail_blocks.append(
+            [LabelDef(slow), Call('hornet__safepoint_stub')] + cancel + [Instr('b', (LabelRef(back),))])
 
     def _lower_one(self, instr) -> None:
         if isinstance(instr, IRSafepoint):
@@ -277,6 +283,9 @@ class Selector:
             self.out.append(LabelDef(instr.name))
         elif isinstance(instr, IRJump):
             self.emit('b', LabelRef(instr.label))
+        elif isinstance(instr, IRBranch) and isinstance(instr.cond, IRFlag):
+            self.out.extend(self._flag_set(instr.cond.name, instr.true_label))
+            self.emit('b', LabelRef(instr.false_label))
         elif isinstance(instr, IRBranch):
             c = self.value_in(instr.cond, SCRATCH_A)
             self.emit('cbz', c.w, LabelRef(instr.false_label))

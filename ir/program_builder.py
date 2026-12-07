@@ -8,7 +8,8 @@ from ir.id_allocator import IdAllocator
 from ir.ir import IRProgram
 from ir.division_checks import insert_division_checks
 from ir.null_checks import expand_null_checks
-from ir.typed_builder import NotYetPorted, TypedFunctionBuilder
+from ir.tasks import drop_needless_checks, spawns
+from ir.typed_builder import NotYetPorted, TypedFunctionBuilder, link_name
 from ir.verify import verify_program
 import typed_ast as typed
 
@@ -57,12 +58,15 @@ def build_ir_program(program: typed.Program, keep_unreachable: bool = False) -> 
     ir_program = IRProgram(struct_registry=program.structs, sum_type_registry=program.sum_types,
                            enum_registry=program.enums, ids=IdAllocator())
     ir_program.escape_summaries = compute_escape_summaries(program.functions, program.structs)
+    ir_program.spawns = spawns(program.functions)
+    ir_program.own = frozenset(link_name(fn.name) for fn in program.functions)
     ir_program.functions = []
     for typed_fn in program.functions:
         try:
             ir_program.functions.append(TypedFunctionBuilder(ir_program).build(typed_fn))
         except NotYetPorted as e:
             raise IRError(f"No IR for {typed_fn.name}: {e}") from e
+    drop_needless_checks(ir_program)
     for ir_fn in ir_program.functions:
         expand_null_checks(ir_fn, ir_program)
         insert_division_checks(ir_fn, ir_program)

@@ -96,6 +96,7 @@ def test_what_recv_gives():
 
 
 @GCC_SKIP
+@pytest.mark.fixed_order
 def test_values_pass_in_order_and_wait_for_each_other():
     assert_program_stdout(
         DECLS +
@@ -127,6 +128,7 @@ def test_values_pass_in_order_and_wait_for_each_other():
 
 
 @GCC_SKIP
+@pytest.mark.fixed_order
 def test_a_full_channel_blocks_its_sender():
     assert_program_stdout(
         "def fill(chan[str] c):\n"

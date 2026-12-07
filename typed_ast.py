@@ -426,6 +426,13 @@ class Wait(Expr):
 
 
 @dataclass(frozen=True)
+class Cancel(Expr):
+    """`cancel(t)`, `cancel(g)` (VOID): the task, or each of the group's tasks not done (and any spawned into
+    it later), returns at its next check, running its `defer`s; its result is its type's zero value."""
+    value: Expr
+
+
+@dataclass(frozen=True)
 class Join(Expr):
     """Wait for a task, or a group's tasks, to be done (VOID): what leaving the block it is declared in does,
     deferred where it is declared."""

@@ -8,7 +8,8 @@ Not checked: operand type consistency, call target existence.
 from diagnostics import InternalCompilerError
 
 from ir.cfg import TERMINATORS, reads, writes
-from ir.ir import IRBranch, IRCopy, IRFunction, IRJump, IRLabel, IRLoad, IRLocalAddress, IRProgram, IRStore
+from ir.ir import (
+    IRBranch, IRCopy, IRFlag, IRFunction, IRJump, IRLabel, IRLoad, IRLocalAddress, IRProgram, IRSafepoint, IRStore)
 from typesys import TypeKind
 
 
@@ -50,6 +51,11 @@ def verify_function(ir_fn: IRFunction) -> None:
             for label in (op.true_label, op.false_label):
                 if label not in label_names:
                     raise IRVerificationError(f"{ir_fn.name}: IRBranch targets undefined label {label!r}")
+        if isinstance(op, IRSafepoint) and op.cancel is not None and op.cancel not in label_names:
+            raise IRVerificationError(f"{ir_fn.name}: IRSafepoint goes to undefined label {op.cancel!r}")
+        operands = [getattr(op, name, None) for name in ('src', 'left', 'right', 'operand', 'value', 'address')]
+        if any(isinstance(v, IRFlag) for v in operands + list(getattr(op, 'args', None) or ())):
+            raise IRVerificationError(f"{ir_fn.name}: an IRFlag is only ever a branch's condition: {op!r}")
 
     for op in ir_fn.body:
         offsets = ((op.offset,) if isinstance(op, (IRLoad, IRStore))

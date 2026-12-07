@@ -430,6 +430,8 @@ class TypedTreeBuilder:
             return typed.Panic(Type.NEVER, self.expr(args[0]))
         if name == 'wait':
             return typed.Wait(self.ty(e), self.expr(args[0]))
+        if name == 'cancel':
+            return typed.Cancel(Type.VOID, self.expr(args[0]))
         if name == 'send':
             return typed.Send(Type.VOID, self.expr(args[0]), self.convert(args[1], self.ty(args[0]).element_type))
         if name == 'recv':

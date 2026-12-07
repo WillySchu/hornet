@@ -1,7 +1,37 @@
-// Running another program, on POSIX systems (see process_windows.c).
+// Running another program, on POSIX systems (see process_windows.c). By posix_spawn, not fork: once the
+// timer's thread is running (safepoint.c), a child of fork could wait for ever on a lock it held.
 #include "internal.h"
 
 #ifndef _WIN32
+#include <spawn.h>
+
+extern char **environ;
+
+// Where the program `name` is, in `path` (`size` bytes), as execvp would find it: 0, or why not. (Found
+// here, not by posix_spawnp: under an emulator, one that isn't there can seem to start and exit 127.)
+static int hornet_find_program(const char *name, char *path, size_t size) {
+    if (strchr(name, '/') != NULL) {
+        snprintf(path, size, "%s", name);
+        return access(path, X_OK) == 0 ? 0 : errno;
+    }
+    const char *dirs = getenv("PATH");
+    int why = ENOENT;
+    for (const char *dir = dirs != NULL ? dirs : "/bin:/usr/bin"; *name != '\0';) {
+        const char *end = strchr(dir, ':');
+        size_t length = end != NULL ? (size_t)(end - dir) : strlen(dir);
+        snprintf(path, size, "%.*s%s%s", (int)length, dir, length > 0 ? "/" : "", name);
+        if (access(path, X_OK) == 0) {
+            return 0;
+        }
+        why = errno == EACCES ? EACCES : why;
+        if (end == NULL) {
+            break;
+        }
+        dir = end + 1;
+    }
+    return why;
+}
+
 // A new file in $TMPDIR (or /tmp), already unlinked: it goes when its descriptors do. -1 on failure.
 static int hornet_temporary_file(void) {
     const char *dir = getenv("TMPDIR");
@@ -31,62 +61,46 @@ int64_t hornet_process_run(const char *args, int64_t count, int64_t *out_fd, int
     }
     argv[count] = NULL;
     int out = hornet_temporary_file(), err = hornet_temporary_file(), in = open("/dev/null", O_RDONLY | O_CLOEXEC);
-    // The child reports an exec that failed down this pipe; one that worked closes it (O_CLOEXEC).
-    int report[2] = {-1, -1};
-    if (out < 0 || err < 0 || in < 0 || pipe(report) != 0) {
+    if (out < 0 || err < 0 || in < 0) {
         hornet__system_failed();
         goto failed;
     }
-    fcntl(report[0], F_SETFD, FD_CLOEXEC);
-    fcntl(report[1], F_SETFD, FD_CLOEXEC);
-    fflush(NULL);  // (what is buffered would otherwise be written twice, once by each process)
-    pid_t pid = fork();
-    if (pid < 0) {
-        hornet__system_failed();
-        goto failed;
+    char path[4096];
+    posix_spawn_file_actions_t actions;
+    int why = count > 0 ? hornet_find_program(argv[0], path, sizeof path) : ENOENT;
+    if (why == 0) {
+        why = posix_spawn_file_actions_init(&actions);
     }
-    if (pid == 0) {
-        if (dup2(in, 0) >= 0 && dup2(out, 1) >= 0 && dup2(err, 2) >= 0) {
-            execvp(argv[0], argv);
+    if (why == 0) {
+        posix_spawn_file_actions_adddup2(&actions, in, 0);
+        posix_spawn_file_actions_adddup2(&actions, out, 1);
+        posix_spawn_file_actions_adddup2(&actions, err, 2);
+        pid_t pid;
+        why = posix_spawn(&pid, path, &actions, NULL, argv, environ);
+        posix_spawn_file_actions_destroy(&actions);
+        int status = 0;
+        while (why == 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR) {
         }
-        int why = errno;
-        ssize_t written = write(report[1], &why, sizeof why);
-        (void)written;
-        _exit(127);
+        if (why == 0) {
+            close(in);
+            lseek(out, 0, SEEK_SET);
+            lseek(err, 0, SEEK_SET);
+            *out_fd = out;
+            *err_fd = err;
+            hornet__scratch_free(argv);
+            if (WIFSIGNALED(status)) {
+                *signal = WTERMSIG(status);
+                return 0;
+            }
+            return WEXITSTATUS(status);
+        }
     }
-    close(report[1]);
-    report[1] = -1;
-    int why;
-    ssize_t got;
-    do {
-        got = read(report[0], &why, sizeof why);
-    } while (got < 0 && errno == EINTR);
-    int status;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-    if (got == (ssize_t)sizeof why) {
-        hornet__system_failed_with(why);
-        goto failed;
-    }
-    close(report[0]);
-    close(in);
-    lseek(out, 0, SEEK_SET);
-    lseek(err, 0, SEEK_SET);
-    *out_fd = out;
-    *err_fd = err;
-    hornet__scratch_free(argv);
-    if (WIFSIGNALED(status)) {
-        *signal = WTERMSIG(status);
-        return 0;
-    }
-    return WEXITSTATUS(status);
+    hornet__system_failed_with(why);
 failed:
     hornet__scratch_free(argv);
     if (out >= 0) close(out);
     if (err >= 0) close(err);
     if (in >= 0) close(in);
-    if (report[0] >= 0) close(report[0]);
-    if (report[1] >= 0) close(report[1]);
     return -1;
 }
 #endif

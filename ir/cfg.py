@@ -21,6 +21,7 @@ from ir.ir import (
     IRLocalAddress,
     IRMove,
     IRReturn,
+    IRSafepoint,
     IRSliceBoundsCheck,
     IRStaticDataAddress,
     IRStore,
@@ -29,6 +30,11 @@ from ir.ir import (
 )
 
 TERMINATORS = (IRJump, IRBranch, IRReturn)
+
+
+def _ends_block(instr) -> bool:
+    """A terminator, or a safepoint that may go to a cancelled task's way out (placed after optimization)."""
+    return isinstance(instr, TERMINATORS) or isinstance(instr, IRSafepoint) and instr.cancel is not None
 
 # Fields each instruction reads ('args' is a list). Must agree with reads().
 READ_FIELDS = {
@@ -116,7 +122,7 @@ def build_blocks(body: list) -> list[Block]:
     for i, instr in enumerate(body):
         if isinstance(instr, IRLabel):
             leader_indices.add(i)
-        if isinstance(instr, TERMINATORS) and i + 1 < len(body):
+        if _ends_block(instr) and i + 1 < len(body):
             leader_indices.add(i + 1)
     leader_indices = sorted(leader_indices)
 
@@ -138,6 +144,8 @@ def build_blocks(body: list) -> list[Block]:
             block.successors = [label_to_block[last.true_label], label_to_block[last.false_label]]
         elif isinstance(last, IRReturn):
             block.successors = []
+        elif isinstance(last, IRSafepoint) and last.cancel is not None:
+            block.successors = [idx + 1, label_to_block[last.cancel]]
         else:
             block.successors = [idx + 1] if idx + 1 < len(blocks) else []
     for idx, block in enumerate(blocks):

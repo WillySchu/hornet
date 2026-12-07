@@ -411,7 +411,7 @@
 					<key>name</key>
 					<string>support.function.builtin.hornet</string>
 					<key>match</key>
-					<string>\b(?:print|len|append|del|bytes|panic|format|wait)\b</string>
+					<string>\b(?:print|len|append|del|bytes|panic|format|wait|cancel|send|recv|close)\b</string>
 				</dict>
 			</array>
 		</dict>

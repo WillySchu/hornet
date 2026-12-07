@@ -3,20 +3,15 @@ end. In Hornet that is a loop (a cycle of a function's control flow) or recursio
 call graph; every call's target is known). So a check goes at the start of each loop's header (the
 target of a branch back, found from the optimized code, whatever loops the source had), and at the
 entry of each function in a cycle of calls. Code that is neither finishes in a time bounded by its
-size.
+size. A loop whose every time round calls a function that checks at its entry has no check of its
+own. Only a program that can reach a spawn has them.
 
-A prototype: placed only when HORNET_SAFEPOINTS is set, for measuring what the checks cost. With
-HORNET_SAFEPOINTS=2, a loop whose every time round calls a function that checks at its entry has no
-check of its own."""
-
-import os
+A loop's safepoint is where a cancelled task returns, too: it takes the place of the check the IR
+builder put at the head of the loop's body (an IRFlag's branch: ir/tasks.py), going to the same way
+out when the task is to return, so that the loop costs one check a time round, not two."""
 
 from ir.cfg import build_blocks, flatten, reverse_postorder
-from ir.ir import IRCall, IRLabel, IRProgram, IRSafepoint
-
-
-def enabled() -> bool:
-    return os.environ.get('HORNET_SAFEPOINTS', '') not in ('', '0')
+from ir.ir import IRBranch, IRCall, IRFlag, IRJump, IRLabel, IRProgram, IRSafepoint
 
 
 def loop_headers(blocks: list) -> set:
@@ -131,24 +126,35 @@ def recursive_functions(ir_program: IRProgram) -> set:
     return found
 
 
-def _safepoint(ir_program: IRProgram) -> IRSafepoint:
-    return IRSafepoint(ir_program.ids.new_label("safepoint"), ir_program.ids.new_label("safepoint_back"))
+def _safepoint(ir_program: IRProgram, cancel=None) -> IRSafepoint:
+    return IRSafepoint(ir_program.ids.new_label("safepoint"), ir_program.ids.new_label("safepoint_back"), cancel)
+
+
+def _loop_check(blocks: list, header: int):
+    """The way out of the check at the head of the loop at `header`, which is now a jump on; None if there is
+    none there: at the end of the header's block, or of a block it goes to."""
+    for idx in [header, *blocks[header].successors]:
+        last = blocks[idx].instructions[-1]
+        if isinstance(last, IRBranch) and isinstance(last.cond, IRFlag) and last.cond.loop:
+            blocks[idx].instructions[-1] = IRJump(last.false_label)
+            return last.true_label
+    return None
 
 
 def place_safepoints(ir_program: IRProgram) -> None:
     recursive = recursive_functions(ir_program)
-    skip = os.environ.get('HORNET_SAFEPOINTS') == '2'
     for fn in ir_program.functions:
         blocks = build_blocks(fn.body)
         if not blocks:
             continue
-        idom = dominators(blocks) if skip else {}
+        idom = dominators(blocks)
         for idx in loop_headers(blocks):
-            if skip and _always_checked(blocks, idx, idom, recursive):
+            cancel = _loop_check(blocks, idx)  # (one that calls a function that checks needn't: it returns)
+            if _always_checked(blocks, idx, idom, recursive):
                 continue
             label = blocks[idx].instructions[0]
             assert isinstance(label, IRLabel), label  # (a branch's target)
-            blocks[idx].instructions.insert(1, _safepoint(ir_program))
+            blocks[idx].instructions.insert(1, _safepoint(ir_program, cancel))
         body = flatten(blocks)
         if fn.name in recursive:
             body.insert(0, _safepoint(ir_program))

@@ -1,6 +1,11 @@
-// Tasks: `spawn`, `wait`, and groups. One thread runs them all, a task at a time: the running task goes on
-// until it waits for one that isn't done, and then the one that has been ready longest runs, where it
-// left off. A task's stack is its own (switch_posix.c, switch_windows.c).
+// Tasks: `spawn`, `wait`, `cancel`, and groups. One thread runs them all, a task at a time: the running task
+// goes on until it waits for one that isn't done, or its turn is up at a safepoint (safepoint.c), and
+// then the one that has been ready longest runs, where it left off. A task's stack is its own
+// (switch_posix.c, switch_windows.c).
+//
+// A cancelled task returns at its next check, running its `defer`s (with the checks off while it does:
+// its shield); one parked is readied for it, its routine returning at once. Each switch sets
+// hornet_cancelled, which the checks read, for the task switched to.
 //
 // Nothing of this runs until the first spawn: then main becomes a task, on the thread's own stack.
 //
@@ -14,7 +19,11 @@ struct hornet_group {
     struct hornet_task **tasks;  // on the heap
     int64_t count, capacity;
     int64_t typed;  // whether it has a result type, and so keeps its tasks when they are done
+    int64_t cancelled;  // and whether it was: a task spawned into it is too
 };
+
+int hornet__sched_mode;
+static int64_t hornet_ready_count;
 
 static struct hornet_task *hornet_running;  // NULL until the first spawn
 static struct hornet_task *hornet_main;
@@ -77,6 +86,35 @@ static void hornet_ready(struct hornet_task *task) {
         hornet_ready_last->run_next = task;
     }
     hornet_ready_last = task;
+    hornet_ready_count++;
+}
+
+// The task to run next, out of the queue: the first, or under HORNET_SCHED_STRESS any, at random.
+static struct hornet_task *hornet_take_ready(void) {
+    struct hornet_task *before = NULL, *next = hornet_ready_first;
+    if (hornet__sched_mode == 2 && next != NULL) {
+        for (uint64_t skip = hornet__random() % (uint64_t)hornet_ready_count; skip > 0; skip--) {
+            before = next;
+            next = next->run_next;
+        }
+    }
+    if (next == NULL) {
+        return NULL;
+    }
+    if (before == NULL) {
+        hornet_ready_first = next->run_next;
+    } else {
+        before->run_next = next->run_next;
+    }
+    if (hornet_ready_last == next) {
+        hornet_ready_last = before;
+    }
+    hornet_ready_count--;
+    return next;
+}
+
+static inline int hornet_interrupted(const struct hornet_task *task) {
+    return task->cancelled && task->shield == 0;
 }
 
 static void hornet_release_finished(void) {
@@ -113,8 +151,9 @@ static void hornet_all_blocked(void) {
             if (task->blocked_at[0] != '\0') {
                 fprintf(stderr, " at %s", task->blocked_at);
             }
-            if (task->channel_made != NULL && task->channel_made[0] != '\0') {
-                fprintf(stderr, "%s%s", channel[task->blocked], task->channel_made);
+            const char *made = hornet__waiter_made(task->waiter);
+            if (made != NULL && made[0] != '\0') {
+                fprintf(stderr, "%s%s", channel[task->blocked], made);
             }
         }
         fputc('\n', stderr);
@@ -123,20 +162,28 @@ static void hornet_all_blocked(void) {
     abort();
 }
 
-// The running task stops (it is parked, or done): the task ready longest goes on.
+// hornet_cancelled for the running task; and a cancelled loop's safepoint taken at once.
+static inline __attribute__((always_inline)) void hornet_flag_running(void) {
+    int interrupted = hornet_interrupted(hornet_running);
+    atomic_store_explicit(&hornet_cancelled, (uint8_t)interrupted, memory_order_relaxed);
+    if (interrupted) {
+        atomic_store_explicit(&hornet_preempt, 1, memory_order_relaxed);
+    }
+}
+
+// The running task stops (it is parked, done, or yields): the task ready longest goes on.
 static void hornet_run_next(void) {
-    struct hornet_task *next = hornet_ready_first;
+    struct hornet_task *next = hornet_take_ready();
     if (next == NULL) {
         hornet_all_blocked();
-    }
-    hornet_ready_first = next->run_next;
-    if (hornet_ready_first == NULL) {
-        hornet_ready_last = NULL;
     }
     struct hornet_task *from = hornet_running;
     hornet_running = next;
     next->state = HORNET_TASK_RUNNING;
     if (next != from) {
+        uint64_t switches = atomic_load_explicit(&hornet__switches, memory_order_relaxed);
+        atomic_store_explicit(&hornet__switches, switches + 1, memory_order_relaxed);
+        hornet_flag_running();
         hornet__switch_to(from, next);
     }
     hornet_release_finished();  // (back on this task's stack, after another's ended)
@@ -149,6 +196,15 @@ static void hornet_start_tasks(void) {
     hornet__stacks_start(main_task);
     hornet_add_live(main_task);
     hornet_main = hornet_running = main_task;
+    const char *stress = getenv("HORNET_SCHED_STRESS");
+    hornet__sched_mode = stress != NULL && *stress != '\0' && strcmp(stress, "0") != 0 ? 2
+                         : getenv("HORNET_SCHED_SEED") != NULL                         ? 1
+                                                                                      : 0;
+    if (hornet__sched_mode == 0) {
+        hornet__timer_start();
+    } else {
+        atomic_store_explicit(&hornet_preempt, 1, memory_order_relaxed);  // (every safepoint decides)
+    }
 }
 
 static void hornet_group_add(struct hornet_group *group, struct hornet_task *task) {
@@ -178,15 +234,24 @@ struct hornet_task *hornet__running_task(void) {
     return hornet_running;
 }
 
-void hornet__park(int blocked, const char *at, const char *made) {
+void hornet__park(int blocked, const char *at, struct hornet_waiter *waiter) {
     struct hornet_task *self = hornet__running_task();
-    self->blocked = blocked;
+    self->blocked = (uint8_t)blocked;
     self->blocked_at = at;
-    self->channel_made = made;
+    self->waiter = waiter;
     self->state = HORNET_TASK_PARKED;
     hornet_run_next();
     self->blocked = 0;
     self->blocked_at = NULL;  // (waiting_for, too)
+    self->waiter = NULL;
+}
+
+void hornet__yield(void) {
+    if (hornet_running == NULL || hornet_ready_first == NULL) {
+        return;
+    }
+    hornet_ready(hornet_running);
+    hornet_run_next();
 }
 
 int64_t hornet_time_ms(void);
@@ -217,6 +282,7 @@ void *hornet_spawn(void (*entry)(void *), void *block, struct hornet_group *grou
     task->entry = entry;
     task->block = block;
     task->where = where;
+    task->cancelled = group != NULL && group->cancelled;  // (if so, its function gives the zero value at once)
     if (!hornet__stack_new(task)) {
         fflush(stdout);
         fprintf(stderr, "%s: panic: no memory for a new task's stack (%lld tasks are not done)", where,
@@ -261,8 +327,9 @@ void hornet__task_start(void) {
 
 // `wait(t)`, and leaving the block `t` is declared in: once the task is done, its block (where its
 // result is).
+// (Cancelled, it returns at once, and the compiled code returns.)
 void *hornet_join(struct hornet_task *task) {
-    if (task->state != HORNET_TASK_DONE) {
+    if (task->state != HORNET_TASK_DONE && !HORNET_INTERRUPTED()) {
         struct hornet_task *self = hornet_running;
         self->wait_next = task->waiters;
         task->waiters = self;
@@ -272,6 +339,55 @@ void *hornet_join(struct hornet_task *task) {
         self->waiting_for = NULL;
     }
     return task->block;
+}
+
+// A cancel of `task`, parked: out of whatever it waits in, and ready.
+static void hornet_interrupt(struct hornet_task *task) {
+    if (task->blocked != 0) {
+        hornet__chan_interrupt(task->waiter);  // (which readies it)
+        return;
+    }
+    struct hornet_task **link = task->waiting_for != NULL ? &task->waiting_for->waiters : NULL;
+    while (link != NULL && *link != task) {
+        link = &(*link)->wait_next;
+    }
+    if (link != NULL) {
+        *link = task->wait_next;
+    }
+    task->wait_next = NULL;
+    task->waiting_for = NULL;
+    hornet_ready(task);
+}
+
+// `cancel(t)`: unless it is done, it returns at its next check, and a parked task (but one running its
+// `defer`s) is readied for it.
+void hornet_cancel(struct hornet_task *task) {
+    if (task->state == HORNET_TASK_DONE || task->cancelled) {
+        return;
+    }
+    task->cancelled = 1;
+    if (task == hornet_running) {
+        hornet_flag_running();
+    } else if (task->state == HORNET_TASK_PARKED && task->shield == 0) {
+        hornet_interrupt(task);
+    }
+}
+
+// `cancel(g)`: each of its tasks not done, and each spawned into it from now on.
+void hornet_group_cancel(struct hornet_group *group) {
+    group->cancelled = 1;
+    for (int64_t i = 0; i < group->count; i++) {
+        hornet_cancel(group->tasks[i]);
+    }
+}
+
+// The running task goes into (1) or comes out of (-1) a way out for a cancelled task: while it is in one,
+// its checks are off.
+void hornet__shield(int64_t by) {
+    if (hornet_running != NULL) {
+        hornet_running->shield += (int32_t)by;
+        hornet_flag_running();
+    }
 }
 
 // A group's declaration: a new one, empty; `typed` if it has a result type.
@@ -286,12 +402,17 @@ void *hornet_group_new(int64_t typed) {
 void hornet_group_join(struct hornet_group *group) {
     if (group->typed) {
         for (int64_t i = 0; i < group->count; i++) {
-            hornet_join(group->tasks[i]);
+            if (group->tasks[i]->state != HORNET_TASK_DONE && (hornet_join(group->tasks[i]), HORNET_INTERRUPTED())) {
+                return;
+            }
         }
         return;
     }
     while (group->count > 0) {
         hornet_join(group->tasks[0]);  // (which, done, is no longer in the list)
+        if (HORNET_INTERRUPTED()) {
+            return;
+        }
     }
 }
 
@@ -299,7 +420,7 @@ void hornet_group_join(struct hornet_group *group) {
 // may hold pointers if `holds_pointers`) in the order they were spawned, as a new slice at `result`.
 void hornet_group_wait(struct hornet_group *group, int64_t size, int64_t holds_pointers, struct hornet_slice *result) {
     hornet_group_join(group);
-    int64_t count = group->count;
+    int64_t count = HORNET_INTERRUPTED() ? 0 : group->count;
     char *items = count > 0 && size > 0 ? hornet__alloc_items(count, size, (int)holds_pointers) : NULL;
     for (int64_t i = 0; i < count && items != NULL; i++) {
         memcpy(items + i * size, group->tasks[i]->block, (size_t)size);

@@ -30,7 +30,17 @@ class IRConst:
     type: Type
 
 
-IRValue = Union[Temp, IRConst]
+@dataclass(frozen=True)
+class IRFlag:
+    """`hornet_cancelled`, a byte the runtime sets while the running task is to return (cancelled, and
+    not running its `defer`s): only ever a branch's condition, after a call that can park. `loop`: at the
+    head of a loop, where the loop's safepoint takes the branch's place (optimize/safepoints.py)."""
+    loop: bool = False
+    name: str = 'hornet_cancelled'
+    type: Type = Type.BOOL
+
+
+IRValue = Union[Temp, IRConst, IRFlag]
 
 
 @dataclass
@@ -169,9 +179,11 @@ class IRSliceBoundsCheck:
 class IRSafepoint:
     """Where a task may be stopped: if the runtime's flag is set, call into it (which keeps every
     register). Placed after optimization, by optimize/safepoints.py. `slow` labels the call, placed
-    after the function's code, and `back` where it returns to."""
+    after the function's code, and `back` where it returns to; `cancel`, if any, where it goes instead
+    if the task is to return then (an IRFlag's branch's exit, which it replaces)."""
     slow: str
     back: str
+    cancel: Optional[str] = None
 
 
 @dataclass
@@ -234,6 +246,8 @@ class IRFunction:
     hidden_return_ptr_slot: Optional[int] = None
     var_slots: dict = field(default_factory=dict)
     temp_homes: dict = field(default_factory=dict)  # named-variable Temp id -> its variable's slot
+    exits: list = field(default_factory=list)  # (label, length) of each way out for a cancelled task, in order
+    exits_at: int = 0  # where they are in `body` (before optimization: see ir/tasks.py)
 
 
 @dataclass
@@ -247,4 +261,6 @@ class IRProgram:
     enum_registry: dict = field(default_factory=dict)
     escape_summaries: dict = field(default_factory=dict)  # function name -> per-param escape flags
     ids: object = None
+    spawns: bool = False  # whether `main` can reach a spawn: if so, tasks are cancelled and preempted
+    own: frozenset = frozenset()  # the link names of the program's own functions
     _empty_str_label: object = None

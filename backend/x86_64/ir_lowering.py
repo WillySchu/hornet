@@ -77,6 +77,7 @@ from ir.ir import (
     IRLocalAddress,
     IRMove,
     IRReturn,
+    IRFlag,
     IRSafepoint,
     IRSliceBoundsCheck,
     IRStaticDataAddress,
@@ -390,6 +391,8 @@ class InstructionSelector:
             Memory(dst.name, instr.dst_offset), Memory(src.name, instr.src_offset), instr.value_type)
 
     def _direct_branch(self, instr: IRBranch) -> Optional[list]:
+        if isinstance(instr.cond, IRFlag):  # (`cmpb $0, hornet_cancelled(%rip)`)
+            return [SafepointCheck(instr.cond.name), JCC('ne', instr.true_label), Jmp(instr.false_label)]
         if self._width(instr.cond.type) != 4 or isinstance(instr.cond, IRConst):
             return None
         return [Cmp(src=Imm(0), dst=self._loc(instr.cond, 4)), Je(instr.false_label), Jmp(instr.true_label)]
@@ -482,7 +485,9 @@ class InstructionSelector:
         """The flag's check, branching to a call placed after the function's code; the routine it
         calls keeps every register, so nothing here moves."""
         slow, back = instr.slow, instr.back
-        self.host._bounds_check_fail_blocks.append([Label(slow), CallInstr('hornet__safepoint_stub'), Jmp(back)])
+        cancel = [SafepointCheck('hornet_cancelled'), JCC('ne', instr.cancel)] if instr.cancel else []
+        self.host._bounds_check_fail_blocks.append(
+            [Label(slow), CallInstr('hornet__safepoint_stub')] + cancel + [Jmp(back)])
         return [SafepointCheck(), JCC('ne', slow), Label(back)]
 
     def _load_as_int64(self, value: IRValue, dst: Register) -> list[Instruction]:

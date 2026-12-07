@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -64,6 +65,7 @@ size_t hornet__stack_overflow_rest(char *text, size_t room, const char *function
 enum { HORNET_TASK_READY, HORNET_TASK_RUNNING, HORNET_TASK_PARKED, HORNET_TASK_DONE };
 
 struct hornet_group;
+struct hornet_waiter;
 
 // A task's record: on the heap, so that it lives while anything refers to it (its task, its group,
 // a variable of the program's).
@@ -83,11 +85,13 @@ struct hornet_task {
         struct hornet_task *waiting_for;  // while it is parked: the task, or the group's task, it waits for
         const char *blocked_at;           // or, while `blocked` on a channel, where (`file:line:col`, or '')
     };
-    const char *channel_made; // and where that channel was made: both for the deadlock report
+    struct hornet_waiter *waiter;  // and its place in the channel's queue (a select's: its first case's)
     int64_t live_index;       // where it is in the table of live tasks
     int64_t group_index;      // and in its group's list
-    int state;
-    int blocked;              // what it is doing with a channel (HORNET_BLOCKED_...), or 0
+    uint8_t state;
+    uint8_t blocked;          // what it is doing with a channel (HORNET_BLOCKED_...), or 0
+    uint8_t cancelled;        // it is to return, at its next check (not while `shield` is above 0)
+    int32_t shield;           // how many of its ways out for a cancelled task it is in (running `defer`s)
 };
 
 // Run `hornet__task_start` when it is first switched to: false if there is no memory for its stack.
@@ -107,14 +111,33 @@ void hornet__task_start(void);
 enum { HORNET_BLOCKED_SENDING = 1, HORNET_BLOCKED_RECEIVING, HORNET_BLOCKED_SELECTING };
 // The running task (main's record, before the first spawn: the tasks start).
 struct hornet_task *hornet__running_task(void);
-// The running task waits, `blocked` (HORNET_BLOCKED_...) at `at`, on the channel made at `made` (NULL
-// in a select), until something readies it.
-void hornet__park(int blocked, const char *at, const char *made);
+// The running task waits, `blocked` (HORNET_BLOCKED_...) at `at`, as `waiter`, until something readies
+// it (a cancel too: see hornet__chan_interrupt).
+void hornet__park(int blocked, const char *at, struct hornet_waiter *waiter);
 // `task` will go on, after the tasks ready before it.
 void hornet__ready(struct hornet_task *task);
 // The next of a sequence of numbers that look random: from HORNET_SCHED_SEED, if it is set, else
 // different each run.
 uint64_t hornet__random(void);
+// Where the channel `waiter` waits on was made, for the deadlock report (NULL: a select's).
+const char *hornet__waiter_made(const struct hornet_waiter *waiter);
+// A cancel of the task parked as `waiter`: out of its queues, and ready, its routine returning at once.
+void hornet__chan_interrupt(struct hornet_waiter *waiter);
+// Whether the running task is to return at its next check: hornet_cancelled, which the compiled code
+// reads (set on each switch, and by hornet__shield).
+extern _Atomic uint8_t hornet_cancelled;
+#define HORNET_INTERRUPTED() atomic_load_explicit(&hornet_cancelled, memory_order_relaxed)
+// The flag the safepoints read, set by the timer (safepoint.c) when the running task has had its turn.
+extern _Atomic uint8_t hornet_preempt;
+// How many times the thread has switched tasks (the timer's measure of a turn).
+extern _Atomic uint64_t hornet__switches;
+// The running task goes to the back of the queue, if any other is ready.
+void hornet__yield(void);
+// How tasks are run: 0 by turns of the timer; 1 as HORNET_SCHED_SEED decides, the same each run;
+// 2 (HORNET_SCHED_STRESS) in an order at random as well, yielding at every other safepoint.
+extern int hornet__sched_mode;
+// The timer thread, started at the first spawn when hornet__sched_mode is 0.
+void hornet__timer_start(void);
 
 // The running task's stack: false while main is running (or before the first spawn).
 int hornet__running_stack(uintptr_t *low, uintptr_t *high);

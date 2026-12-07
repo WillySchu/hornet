@@ -79,7 +79,7 @@ def _lines(*lines: str) -> str:
     ("task t = spawn g()\n    t = spawn g()", "A spawn gives a task, which is declared with it"),
     ("task t = spawn g()\n    task u = spawn g()\n    t = u", r"'t' is a task \(task\), which can't be assigned"),
     ("task[int] t = spawn f(1)\n    print(t)", r"'t' is a task \(task\[int\]\): it can only be waited for "
-                                             r"\(`wait\(t\)`\), or given to a function's task parameter"),
+                                             r"\(`wait\(t\)`\), cancelled, or given to a function's task parameter"),
     ("group gs\n    _ = gs", r"'gs' is a group \(group\): it can only be spawned into \(`spawn f\(\) in gs`\), "
                              r"waited for"),
     ("task t = spawn g()\n    *int p = &t", "'t' is a task"),
@@ -190,6 +190,7 @@ def test_results_come_through_wait():
 
 
 @GCC_SKIP
+@pytest.mark.fixed_order
 def test_the_spawner_goes_on_and_tasks_run_in_turn_as_it_waits():
     assert_program_stdout(
         "def say(str s):\n"
@@ -207,6 +208,7 @@ def test_the_spawner_goes_on_and_tasks_run_in_turn_as_it_waits():
 
 
 @GCC_SKIP
+@pytest.mark.fixed_order
 def test_leaving_a_block_waits_for_its_tasks_in_order_with_its_defers():
     assert_program_stdout(
         "def note(str s):\n"
