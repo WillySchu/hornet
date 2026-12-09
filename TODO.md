@@ -14,6 +14,7 @@ Binary Ops:
 - Exponentiation (either ** or ^)
 
 Updates:
+- test\_hfmt.py::test\_missing\_file\_is\_reported[aarch64-linux] is flaky under load.
 - SIGINT / SIGTERM handling.
 - Panic recovery.
 - Literal-only expressions. int8 x = 1 + 2 is still rejected, because only a single literal adapts to a narrow type.
