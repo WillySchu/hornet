@@ -2,7 +2,7 @@
 
 Hornet is an experimental, statically typed programming language with an indentation-based syntax and a native compiler targeting x86-64 and AArch64 on Linux and macOS, and x86-64 on Windows.
 
-The language is intentionally small, but the implementation includes a real compiler pipeline, a standalone intermediate representation, an optimizing native backend, a small runtime, modules, dictionaries, pointers, tagged sum types, pattern matching, and a C-compatible FFI.
+The language is intentionally small, but the implementation includes a real compiler pipeline, a standalone intermediate representation, an optimizing native backend, a small runtime, modules, dictionaries, pointers, tagged sum types, pattern matching, tasks and channels, and a C-compatible FFI.
 
 Hornet source files use the `.ht` extension.
 
@@ -80,9 +80,10 @@ pytest           # unit tests, plus end-to-end tests on the host target
 pytest --quick   # unit tests only; nothing is built or run
 pytest --full    # every runnable target, plus slow tests (benchmark reruns, formatter fuzzing, sanitizers)
 pytest --gc-stress  # with the standard or --full tier: collect before every allocation, poison what is freed
+pytest --sched-stress  # with the standard or --full tier: run every program's tasks in an order at random
 ```
 
-`--gc-stress` makes a pointer the collector misses show. Under qemu and Wine, programs collect before every 10th allocation instead.
+`--gc-stress` makes a pointer the collector misses show. Under qemu and Wine, programs collect before every 10th allocation instead. `--sched-stress` seeds each test's programs from the test's id and `HORNET_SCHED_SEED_BASE` (default 0), so a test gives one order each run; a test marked `fixed_order` checks the order a seed alone gives, in every tier.
 
 The tests cover the lexer, parser, semantic analysis, modules, IR construction and verification, optimization, the native backend, escape analysis, runtime behavior, and end-to-end compiled programs, including seeded random programs checked against a Python model. The networking library is tested against a server on the same machine; nothing leaves it.
 
@@ -136,17 +137,18 @@ Hornet currently provides:
 * `if`, `elif`, `else`, and `match`
 * `while` loops
 * C-style `for` loops
-* `for ... in ...` iteration over arrays, slices, dictionaries, strings, and an enum's members
+* `for ... in ...` iteration over arrays, slices, dictionaries, strings, channels, and an enum's members
 * `break` and `continue`
 * `defer`, for a call to make when a block is left
+* Tasks, channels, `select`, and cancellation; tasks waiting on sockets, timers, and system calls park
 * Dictionaries with hashing, deletion, membership, and iteration; copies share one table
 * Explicit integer casts
 * Arithmetic, comparison, logical, bitwise, and membership operators
 * Compound assignment
 * Runtime checks (bounds, division, `none`, missing keys, and more) that panic with a source position
-* Built-ins such as `print`, `len`, `append`, `del`, `bytes`, `panic`, and `format`, and `str(...)` conversions
+* Built-ins such as `print`, `len`, `append`, `del`, `bytes`, `panic`, and `format`, the tasks' and channels' `wait`, `cancel`, `send`, `recv`, and `close`, and `str(...)` conversions
 * Modules and imports
-* External C functions through `extern`
+* External C functions through `extern` (and `blocking extern`, for one that may wait)
 * A small fixed set of compiler-defined `intrinsic` functions
 
 The language deliberately exposes useful low-level representations instead of hiding everything behind an object system. Arrays, slices, structs, pointers, dictionaries, sum types, and foreign functions all have explicit rules for layout and interoperability.
@@ -834,6 +836,13 @@ for key, value in counts:
     print(value)
 ```
 
+A channel gives each value received, until it is closed and nothing is left in it (one name only):
+
+```hornet
+for job in jobs:
+    handle(job)
+```
+
 An enum's name gives each of its members, in the order declared:
 
 ```hornet
@@ -841,7 +850,7 @@ for c in Color:
     print(c)
 ```
 
-Otherwise the iterable is any expression that gives an array, slice, dictionary, or string, a call among them. It is evaluated once, before the first iteration:
+Otherwise the iterable is any expression that gives an array, slice, dictionary, string, or channel, a call among them. It is evaluated once, before the first iteration:
 
 ```hornet
 for word in split(line, ' '):
@@ -880,7 +889,7 @@ defer print(x)                       # prints 1
 x = 2
 ```
 
-A value being returned is computed before the deferred calls run. Only a call can be deferred, and only one that returns; its result, if it has one, is dropped. A panic ends the program without running any.
+A value being returned is computed before the deferred calls run. Only a call can be deferred, and only one that returns; its result, if it has one, is dropped. A [cancelled](#cancellation) task runs them on its way out; a panic ends the program without running any.
 
 ---
 
@@ -1028,6 +1037,97 @@ match colour:
 
 ---
 
+# Concurrency
+
+`spawn` runs a call as a task beside its caller. A task's result is had with `wait`; a group collects tasks:
+
+```hornet
+from 'std:time' import sleep
+
+def int square(int n):
+    sleep(10)                         # this task waits; the others run
+    return n * n
+
+def int main():
+    task[int] t = spawn square(3)
+    group[int] squares
+    for int i = 0; i < 4; i += 1:
+        spawn square(i) in squares
+    print(wait(t))                    # 9
+    print(wait(squares))              # []int[0, 1, 4, 9]: in spawn order
+    return 0
+```
+
+The operand is a call to one of the program's functions or methods: not a builtin, an `extern`, or a method with a pointer receiver. A function that gives T is spawned as a `task[T]` (into a `group[T]`), one that gives nothing as a `task` (into a `group`); a spawned value nothing would use is an error. `wait(t)` gives the task's result, as often as asked; `wait(g)` gives a `[]T` of its tasks' results (`none` for a `group`). A `group` is declared empty; a `task`, with its spawn.
+
+Tasks and groups are scope types: they are locals and parameters only, never stored, returned, reassigned, or sent. Leaving the block a task is spawned in, or a group declared in, waits for its tasks, by any way out: no task outlives that block.
+
+## Channels
+
+`chan[T](n)` makes a channel with room for n values; a declared one without it is a new channel with none, on which each send waits for a receiver. Copies share it, and `==` compares identity. `T` can't be or hold a task, a group, or `closed`.
+
+```hornet
+def produce(chan[int] out):
+    for int i = 0; i < 3; i += 1:
+        send(out, i)                  # waits while out is full
+    close(out)
+
+def int main():
+    chan[int] numbers = chan[int](1)
+    spawn produce(numbers)
+    for n in numbers:                 # until it is closed and empty
+        print(n)
+    return 0
+```
+
+`recv(c)` waits while c is empty and gives `T | closed`: `closed` once c is closed and empty. Sending on a closed channel, or closing one twice, panics.
+
+`select` takes one of its arms that can go ahead, at random; if none can, its `else`, or without one, the first that comes to:
+
+```hornet
+select:
+    recv(jobs) as job:                # job is T | closed
+        handle(job)
+    send(results, latest):
+        print('sent')
+    recv(after(500)):                 # std:time: a timeout
+        print('timed out')
+```
+
+It has at least one `recv` or `send` arm, and at most one `else:`.
+
+When every task is waiting on another task or a channel, with no socket, timer, or system call to end the wait, the program panics, saying what each waits for:
+
+```text
+panic: all tasks are blocked
+  main, receiving at b.ht:8:9 from the channel made at b.ht:7:5
+  the task spawned at b.ht:6:5, receiving at b.ht:2:11 from the channel made at b.ht:5:5
+```
+
+## Cancellation
+
+`cancel(t)` stops a task; `cancel(g)`, each of g's unfinished tasks, and any spawned into it later. A cancelled task returns at its next wait (one already waiting wakes at once) or check: each function, in turn, returns its zero value, running its `defer`s, which aren't interrupted and may wait. Its own tasks are cancelled as it leaves their blocks. One cancelled before it started never runs. `wait` on a cancelled task gives T's zero value (a sum's `none`, or without one, its first variant's zero value). Only `cancel` cancels: `return`, `break`, and `continue` wait for a block's tasks, as its end does.
+
+## The send rule
+
+Tasks share no mutable value: what crosses into a task (a spawn's arguments, a value sent) is copied. Plain values (numbers, `bool`, enums, `str`, whose bytes are shared, and structs, arrays, and sums of them) are copied as they are; slices, dictionaries, and pointers to structs, deeply, a slice by its window, keeping what the value shares within itself (cycles included). Channels are shared. Tasks, groups, and pointers to plain values (`*int`, `*byte`) are refused. A `Conn` or `Listener` is an id (and a `Request` holds its `Conn`), so it can be sent; once one is closed, each copy's calls fail with "closed". Two tasks reading, or writing, one connection at once panic.
+
+## Waiting on the system
+
+With tasks, a task waits for a socket, `std:time`'s `sleep` and `after`, and a call that can block (file and terminal I/O, name lookups, running a program, a [`blocking extern`](#foreign-functions-and-intrinsics)) while the others run: sockets through epoll (Linux) or kqueue (macOS), the rest on up to 64 helper threads. On Windows sockets use the helpers too, up to 256, one each while waiting. A program that never spawns makes these calls directly. Each task has its own error text for the calls that fail.
+
+`std:os`'s `stop_signals()` gives SIGINT and SIGTERM (2 and 15; on Windows Ctrl-C, and Ctrl-Break, closing, logoff, and shutdown) as values on a channel, instead of their ending the program; a signal that comes while 4 are unread still does. `examples/serve.ht` stops accepting on the first, and answers what it has; a second ends it.
+
+## Scheduling
+
+One thread runs every task, each in turn until it waits or its 10 ms are up: a timer thread asks it to yield at its next check (one in each loop, and at the entry of each recursive function). A program that never spawns has no checks, and runs as it did.
+
+* `HORNET_TASK_STACK`: each task's stack (`1M` unless set, at least `16K`, as in `8M`). A task's panic or stack overflow ends `(in a task spawned at file:line:col)`.
+* `HORNET_SCHED_SEED=n`: no timer; turns are counted in checks, their lengths and `select`'s choices drawn from n, so a run's order is the same each time.
+* `HORNET_SCHED_STRESS=1`: the next task is drawn at random too, and a turn may end at any check (for tests; see [Testing](#testing)); with a seed, the same each run.
+
+---
+
 # Built-ins
 
 The compiler currently provides the following built-in operations:
@@ -1040,9 +1140,10 @@ del
 bytes
 panic
 format
+wait cancel send recv close
 ```
 
-`str(...)` conversions are described under [Strings](#strings) and [Enums](#enums). A builtin's name can't be declared, or given to an import, in any file; a method or a variable may share one.
+The last five are described under [Concurrency](#concurrency), and `str(...)` conversions under [Strings](#strings) and [Enums](#enums). A builtin's name can't be declared, or given to an import, in any file; a method or a variable may share one.
 
 ## `print`
 
@@ -1190,6 +1291,12 @@ Hornet's `int` is 64-bit; declare C `int` parameters and results as `int32` (for
 
 Foreign calls use the same IR call and backend calling-convention machinery as ordinary Hornet function calls.
 
+`blocking extern` declares one that may wait (on a file, a device, another program). In a program that spawns, it runs on a helper thread while its task waits and the others run; the collector may run meanwhile, so it takes at most 6 parameters, each a plain value or a pointer to one (as `*byte`), whose memory is kept until it returns:
+
+```hornet
+blocking extern int32 fsync(int32 fd)
+```
+
 The collector sees only the stack, the registers, and the heap: C code must not keep the only pointer to Hornet memory (in a global, or in memory of its own).
 
 ## Intrinsics
@@ -1298,10 +1405,14 @@ StrResult fd_contents = read_all_from_fd(fd)
 IntResult written = write_file('output.txt', 'hello')
 IntResult out = write_stdout('no trailing newline')
 _ = write_stderr('error\n')     # a failure ignored, explicitly
+EnvValue home = get_env('HOME')  # str | none
+StrResult dir = make_temp_dir()
+NoneResult made = make_dirs('out/logs')   # and rename(old, new), remove(path), exists(path)
+chan[int] stop = stop_signals()  # SIGINT (2) and SIGTERM (15), from now on, instead of ending the program
 exit(0)
 ```
 
-Functions that can fail return a result from `stdlib/errors.ht` (`StrResult is str | Error`, `IntResult is int | Error`); handle it with `match` or `is`, or use `must_str`/`must_int` to panic on error. `read_line` returns a `LineResult is StrResult | none`, and can be mixed with `read_stdin`, which then reads what is left. Directory/path APIs remain future work.
+Functions that can fail return a result from `stdlib/errors.ht` (`StrResult is str | Error`, `IntResult is int | Error`); handle it with `match` or `is`, or use `must_str`/`must_int` to panic on error. `read_line` returns a `LineResult is StrResult | none`, and can be mixed with `read_stdin`, which then reads what is left. `stop_signals` is described under [Waiting on the system](#waiting-on-the-system). Listing a directory, and paths, remain future work.
 
 ## `stdlib/net.ht`
 
@@ -1315,7 +1426,7 @@ if opened is Conn as conn:
     StrResult reply = conn.read()   # what has arrived, up to 64 KB; '' once the other side has closed
 ```
 
-The timeout bounds each read and write; 0 waits as long as the system does. `connect` returns a `ConnResult is Conn | Error`.
+The timeout bounds each read and write; 0 waits as long as the system does. `connect` returns a `ConnResult is Conn | Error`. `listen(host, port)` gives a `Listener` (port 0: any free one, as `l.port()` says), whose `accept(timeout_ms)` gives the next `Conn`. A `Conn` is the runtime's id for its socket, so it can be sent to another task.
 
 ## `stdlib/http.ht`
 
@@ -1332,6 +1443,43 @@ if r is Response:
 `post(url, content_type, body)` sends a body, and `request(method, url, headers, body, timeout_ms)` is the general form, with `headers` a `[]Header`. `parse_url` splits a URL into its host, port, and target. A response's body is read whole, whether it comes with a length, in chunks, or until the connection closes.
 
 There is no TLS yet, so an `https://` URL is an `Error`. Redirects are the caller's to follow, and each request uses a connection of its own.
+
+`listen(host, port)` gives a `Server`, each request on a connection of its own; `respond(request, response)` answers one and closes it. `accept()` gives the next connection, its request read by `Incoming.read()` in a task of its own, so a slow client keeps no other waiting:
+
+```hornet
+def serve(Server s):
+    group handlers
+    while true:
+        IncomingResult incoming = s.accept()
+        if incoming is Error:         # closed
+            return
+        spawn handle(incoming) in handlers
+
+def handle(Incoming incoming):
+    RequestResult r = incoming.read()
+    if r is Request:
+        _ = respond(r, Response(200, '', [Header('Content-Type', 'text/plain')], 'hello\n'))
+```
+
+`next()` reads a request at a time instead, while other clients wait. A request that is malformed or too large (`max_body`) is answered with its 4xx or 5xx status by `read`, and `timeout_ms` bounds each read and write. `examples/serve.ht` serves a directory this way.
+
+## `stdlib/time.ht`
+
+```hornet
+int now = now_ms()                    # since 1970-01-01 00:00 UTC, by the system's clock
+int started = monotonic_ms()          # never goes back: for how long something takes
+DateTime d = utc(now)                 # year, month, day, hour, minute, second, millisecond, weekday
+sleep(100)                            # with tasks, only this one waits
+chan[none] timeout = after(500)       # gets none, then is closed, in 500 ms: for a select
+```
+
+## `stdlib/process.ht`
+
+```hornet
+RunResult r = run(['git', 'status'])  # args[0] found on the PATH; no shell; its input is empty
+if r is Finished and r.ok():          # .code, .signal (POSIX), .out, .err
+    print(r.out)
+```
 
 ---
 
@@ -1352,6 +1500,10 @@ It currently provides language-level services including:
 * `hornet_bytes` for `bytes(s)`
 * dictionary hash tables, hashed with FNV-1a (`hornet_hash_bytes`)
 * runtime type descriptors (`hornet_typedesc_tags.h` is generated from `ir/typedesc.py` by `runtime/generate_typedesc_header.py`)
+* tasks (`task.c`): their records, the run queue, waits, cancellation, and the deadlock report; their stacks and the switch between them (`switch_posix.c`: mapped, with a guard below; `switch_windows.c`: fibers)
+* channels and `select` (`chan.c`), and the copy of what crosses into a task (`deep_copy.c`)
+* safepoints and the timer thread that preempts (`safepoint.c`), and timers, `sleep`, and `after` (`events.c`)
+* waiting on sockets (`poll_posix.c`: epoll or kqueue; `poll_windows.c`), the helper threads for calls that block (`pool.c`), and stop signals (`stop.c`)
 * argument access, file and stream I/O (as bytes on every system), exit, and OS error messages for `stdlib/os.ht` (`hornet_argv_get`, `hornet_open_read`, `hornet_open_write`, `hornet_read_fd`, `hornet_read_line`, `hornet_is_terminal`, `hornet_write_fd`, `hornet_close_fd`, `hornet_exit`, `hornet_error_message`)
 
 Runtime checks panic with `file:line:col: panic: message`, the position being where the checked expression or statement starts and the file named without its directory: array, slice, and string bounds; division by zero and `MIN / -1`; dereferencing `none`; a missing dictionary key; an integer converted to an enum with no such member; reallocating a slice or dictionary being iterated with `for ... in`; and a narrowed variable whose variant was changed through a pointer. Where a value explains the failure, the message ends with it: `index out of bounds: index 7, length 3`, `slice bounds out of range: start 5, end 2`, `dict lookup: key not found: 'apple'`, `not a member of Color: 7`. The checks are in the compiled code, which calls the runtime's panic routines.
@@ -1360,7 +1512,9 @@ Running out of stack is a panic too: `panic: stack overflow in 'depth'`. It has 
 
 Being refused memory is one as well: `panic: out of memory (allocating 1048576 bytes)`, after a collection hasn't freed enough. A system that grants memory it doesn't have, as Linux does by default, kills the program when the memory is used instead, and that can't be caught.
 
-The heap is 64 KB pages from the C library: objects up to 32 KB in pages of one size class (8 bytes to 32 KB, about a quarter apart), larger ones in runs of pages to themselves. Its collector is a conservative, non-moving mark-sweep: any word on the stack or in the registers (the only roots, as there are no globals) that points into an object keeps it, as do the words of each object kept that may hold pointers; the rest is freed. It runs when as much has been allocated as was alive after the last collection (8 MB at least). Empty pages are kept for reuse, up to a quarter of what is alive (1 MB at least). `HORNET_GC_STRESS=N` collects before every Nth allocation, and `HORNET_GC_POISON=1` fills what is freed with `0xdb`.
+The heap is 64 KB pages from the C library: objects up to 32 KB in pages of one size class (8 bytes to 32 KB, about a quarter apart), larger ones in runs of pages to themselves. Its collector is a conservative, non-moving mark-sweep: any word on the stack or in the registers (the only roots, as there are no globals) that points into an object keeps it, as do the words of each object kept that may hold pointers; the rest is freed. It runs when as much has been allocated as was alive after the last collection (8 MB at least). Empty pages are kept for reuse, up to a quarter of what is alive (1 MB at least). `HORNET_GC_STRESS=N` collects before every Nth allocation, and `HORNET_GC_POISON=1` fills what is freed with `0xdb`. A task's stack is scanned from where it stopped; helper threads never touch the heap.
+
+For tests, `HORNET_SAFEPOINT_STRESS=N` makes every check call into the runtime and collect at every Nth, and `HORNET_SIGNAL_STORM=N` (POSIX) interrupts the program's threads every N microseconds, so each system call that can be is interrupted now and then.
 
 The runtime is deliberately separate from the native backends. The compiler is responsible for semantic operations such as type checking, aggregate layout, address calculation, and bounds-check generation; the runtime implements selected algorithms and services that are better expressed as ordinary native code.
 
@@ -1431,6 +1585,8 @@ The IR optimizer repeats constant folding, identity simplification, strength red
 
 `backend/` holds one package per architecture, chosen by the target, plus `backend/common/` for what they share: linear-scan register allocation over the target's register lists (values live across calls get callee-saved registers), stack-frame slot layout, the magic numbers for division by constants, and jump cleanups. Each backend adds its calling convention (for `backend/x86_64/`, SysV or, on Windows, the x64 convention with its shadow space, stack probes, and unwind tables; argument registers are also allocatable, so incoming parameters and outgoing arguments move as parallel moves; AAPCS64 for `backend/aarch64/`), prologues that save only the registers a function uses, instruction selection that works directly on registers, stack slots, and immediates, a peephole pass, and assembly emission for each system (AT&T syntax on x86-64), ending with the table of functions the runtime reads. The AArch64 backend also rewrites accesses to stack slots beyond the reach of a load or store's offset after the frame is laid out.
 
+In a program that can reach a `spawn`, each spawn gets an entry function that unpacks its copied arguments and calls the spawned function; `ir/tasks.py` keeps a cancellation check after each call that can wait, each going to a way out that runs the open `defer`s and returns the zero value; and `optimize/safepoints.py` puts a check at each loop's head and each recursive function's entry. A program that can't reach one gets none of this.
+
 Some IR operations deliberately lower to runtime calls. A runtime operation does not require a special calling mechanism; runtime functions participate in the same native call machinery as other external functions.
 
 ---
@@ -1456,7 +1612,8 @@ symbols.py         Symbol table (one Symbol per declared variable)
 diagnostics.py     Error types and error reporting
 
 ir/                Intermediate representation, IR construction from the typed tree
-                   (typed_builder.py), type descriptors, checks, and verification
+                   (typed_builder.py), type descriptors, checks, cancellation checks (tasks.py), and
+                   verification
 optimize/          IR optimization passes
 
 target.py          Compilation targets (arch-os)
@@ -1464,7 +1621,8 @@ backend/           Native backends: common/ shared pieces, x86_64/ and aarch64/
 runtime/           Native Hornet runtime, including the heap and its collector
 stdlib/            Hornet standard-library modules
 
-examples/          Example Hornet programs (`calc/` and `json/` are multi-file ones; `fetch.ht` is an HTTP client)
+examples/          Example Hornet programs (`calc/` and `json/` are multi-file ones; `fetch.ht` is an HTTP client,
+                   `serve.ht` a server)
 tools/hfmt/        Source formatter, written in Hornet
 tests/             Compiler, runtime, and end-to-end tests
 benchmarks/        Benchmark programs and tooling
@@ -1600,7 +1758,10 @@ Hornet is still experimental. Some notable limitations are:
 * The collector finds the top of the stack with glibc's `__libc_stack_end` on Linux, so other C libraries (musl) aren't supported; on Windows it needs Windows 8 or later.
 * There are no floating-point types yet.
 * There is no TLS: `stdlib/http.ht` makes plain `http://` requests only.
-* Multithreading is not implemented.
+* One thread runs every task; there is no parallelism.
+* About 32,000 tasks can be alive at once on a default Linux: each stack is two mappings, against `vm.max_map_count`.
+* On Windows each socket call a task waits on holds a helper thread (256 at most; past that, calls queue). Under Wine, a cancelled task waiting on a socket waits out its timeout, as Wine can't interrupt the call.
+* A `blocking extern` takes only plain values and pointers to them, and a cancelled task waiting on one, or on any call on a helper thread, waits for it to return.
 * Without generics, each result type is a separate named sum type. There is no operator for propagating errors.
 * The panic for running out of memory has no source position; the one for a stack overflow names only the function.
 
@@ -1612,7 +1773,7 @@ A longer-term goal is to rewrite the compiler itself in Hornet.
 
 The current language already has the structural features needed by a compiler implementation: structs, enums, arrays, slices, dictionaries, pointers, recursive sum types (so an AST can be expressed), pattern matching, modules, FFI, and native compilation. What each stage of the Python compiler produces, printed by `compile.py --dump` (tokens, tree, typed tree, and IR), is the intended point of comparison between the two implementations.
 
-The standard library now covers file and stream I/O, process exit, string building and searching, integer formatting and parsing, TCP connections and HTTP requests, and an error convention. The formatter in `tools/hfmt` is the first substantial tool written in Hornet; it includes a Hornet lexer that is tested token-for-token against the compiler's own. `examples/calc` is a compiler in miniature (lexer, parser, tree, simplifier, code generation, and a machine to run the code). The next step is porting the compiler itself, starting from that lexer.
+The standard library now covers file and stream I/O, process exit, running programs, time, string building and searching, integer formatting and parsing, TCP connections, HTTP requests and serving, and an error convention. The formatter in `tools/hfmt` is the first substantial tool written in Hornet; it includes a Hornet lexer that is tested token-for-token against the compiler's own. `examples/calc` is a compiler in miniature (lexer, parser, tree, simplifier, code generation, and a machine to run the code). The next step is porting the compiler itself, starting from that lexer.
 
 The intended progression is roughly:
 
@@ -1646,7 +1807,7 @@ Garbage collection was not a prerequisite for bootstrapping the compiler, since 
 
 Current and future work includes:
 
-* Expanding the standard library, especially directory, path, and process facilities, and TLS for the HTTP client
+* Expanding the standard library, especially directory and path facilities, and TLS for the HTTP client
 * Error-propagation syntax for result types
 * More complete pointer and address-taking support
 * More precise escape analysis for iterators, aliases, and data more than one pointer away from a call argument
@@ -1661,6 +1822,8 @@ Current and future work includes:
 * Better aggregate copying and layout decisions
 * More sophisticated register allocation, including spill choices weighted by use count and loop depth
 * Additional native targets
+* Several worker threads, and IOCP for Windows sockets
+* Read-only sharing or moves in place of deep copies between tasks
 
 Hornet is intentionally developed incrementally: new language features are accompanied by parser, semantic-analysis, IR, backend/runtime, and end-to-end tests whenever appropriate.
 
