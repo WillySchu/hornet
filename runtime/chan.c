@@ -272,3 +272,13 @@ void hornet__chan_fire(void *channel) {
     }
     hornet_close(chan, "");
 }
+
+// A value sent on `channel` if it can go at once (to a receiver waiting, or into the buffer): whether it
+// did. (A closed one takes nothing.)
+int hornet__chan_offer(void *channel, const void *value) {
+    struct hornet_chan *chan = channel;
+    if (chan->closed || (chan->receivers.first == NULL && chan->count >= chan->capacity)) {
+        return 0;
+    }
+    return hornet_try_send(chan, value, "");
+}

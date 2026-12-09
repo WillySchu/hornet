@@ -1,6 +1,7 @@
 // Helper threads, for system calls that may wait and that have no readiness to wait for (a file, a name
-// lookup, a program run, standard input, a blocking extern): a task's call runs on one while the task waits,
-// and the worker runs the others. Up to 64 helpers, started as jobs come; one idle for 10 s ends.
+// lookup, a program run, standard input, a blocking extern; on Windows, a socket call): a task's call runs on
+// one while the task waits, and the worker runs the others. Up to 64 helpers (256 on Windows, where each
+// socket call waiting holds one), started as jobs come; one idle for 10 s ends. Past that, jobs queue.
 //
 // A job is in its task's frame, which stays where it is while the task waits, as do the arguments it
 // points to (and the collector finds them on that task's stack). A helper never touches the Hornet heap
@@ -16,7 +17,11 @@
 #endif
 
 enum { HORNET_JOB_QUEUED, HORNET_JOB_RUNNING, HORNET_JOB_DONE, HORNET_JOB_DROPPED };
+#ifdef _WIN32
+#define HORNET_HELPERS 256
+#else
 #define HORNET_HELPERS 64
+#endif
 #define HORNET_HELPER_IDLE_MS 10000
 
 _Thread_local int hornet__on_helper;
@@ -37,6 +42,10 @@ static pthread_cond_t hornet_pool_work = PTHREAD_COND_INITIALIZER;
 
 // (Under the lock.)
 static struct hornet_job *hornet_queued, *hornet_queued_last, *hornet_finished_jobs;
+#ifdef _WIN32
+// What each helper runs now, and its thread: a cancel stops the call it makes, if Windows can.
+static _Thread_local HANDLE hornet_helper_thread;
+#endif
 static int64_t hornet_helpers, hornet_idle_helpers;
 // (The worker's own.)
 static int64_t hornet_jobs_busy;
@@ -74,6 +83,9 @@ static void hornet_help(void) {
             hornet_queued_last = NULL;
         }
         job->state = HORNET_JOB_RUNNING;
+#ifdef _WIN32
+        job->thread = hornet_helper_thread;
+#endif
         HORNET_UNLOCK();
         char *error = hornet__error_buffer();
         error[0] = '\0';
@@ -90,7 +102,10 @@ static void hornet_help(void) {
 #ifdef _WIN32
 static DWORD WINAPI hornet_helper(LPVOID unused) {
     (void)unused;
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &hornet_helper_thread, 0, FALSE,
+                    DUPLICATE_SAME_ACCESS);
     hornet_help();
+    CloseHandle(hornet_helper_thread);
     return 0;
 }
 #else
@@ -186,10 +201,16 @@ void hornet__pool_finished(void) {
 }
 
 // A cancel of the task waiting for `job`: one not begun is dropped, and the task goes on at once; one
-// running can't be stopped, and the task waits for it.
+// running can't be stopped (but on Windows, where the call it makes is asked to: CancelSynchronousIo), and
+// the task waits for it.
 void hornet__pool_interrupt(void *waiting) {
     struct hornet_job *job = waiting;
     HORNET_LOCK();
+#ifdef _WIN32
+    if (job->state == HORNET_JOB_RUNNING && job->thread != NULL) {
+        CancelSynchronousIo(job->thread);  // (under the lock: the helper is in this job's call, or just past it)
+    }
+#endif
     int dropped = job->state == HORNET_JOB_QUEUED;
     if (dropped) {
         struct hornet_job **link = &hornet_queued, *before = NULL;

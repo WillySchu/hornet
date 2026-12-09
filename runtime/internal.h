@@ -181,6 +181,18 @@ void hornet__poller_arm(int fd, int64_t cookie, int reading, int writing);
 void hornet__poller_wait(int64_t timeout_ms);
 // From any thread: the worker's wait ends.
 void hornet__poller_wake(void);
+// The poller watches the stop signals' pipe too (POSIX; stop.c's hornet__signal_fd), if both are there.
+void hornet__poller_watch_signals(void);
+int hornet__signal_fd(void);
+// Stop signals (stop.c): whether a program wants them (then a task may yet be readied by one), those that
+// have come passed on, and the channel kept.
+int hornet__stops_wanted(void);
+void hornet__deliver_signals(void);
+void hornet__mark_stops(void (*mark)(uintptr_t low, uintptr_t high));
+// A new channel (chan.c); and a value sent on one only if it can go at once: whether it did.
+void *hornet_chan_new(int64_t capacity, int64_t size, int64_t holds_pointers, const unsigned char *deep,
+                      const char *made);
+int hornet__chan_offer(void *chan, const void *value);
 // The socket that `cookie` (net.c's) is came ready.
 void hornet__net_ready(int64_t cookie, int readable, int writable);
 // How many tasks wait on sockets; and a cancel of one of them (its waiter).
@@ -197,6 +209,7 @@ struct hornet_job {
     struct hornet_task *task;
     struct hornet_job *next;
     int state;  // queued, running, done, dropped (cancelled before it ran)
+    void *thread;  // (Windows) the helper's, while it runs
     char error[HORNET_ERROR_SIZE];  // why it failed, if it did (from the helper's error text)
 };
 // Run `job`: 0 if it was dropped, its task having been cancelled before it ran.

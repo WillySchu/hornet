@@ -507,6 +507,7 @@ const char *hornet__running_task_where(void) {
 
 void hornet__mark_tasks(void (*mark)(uintptr_t low, uintptr_t high)) {
     hornet__mark_timers(mark);  // (a channel `after` sends on: there may be one before any task)
+    hornet__mark_stops(mark);
     if (hornet_running == NULL) {
         return;
     }

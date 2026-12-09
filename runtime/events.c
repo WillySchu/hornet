@@ -91,11 +91,13 @@ void hornet__look_for_work(void) {
     hornet__poller_wait(0);
     hornet_fire_timers();
     hornet__pool_finished();
+    hornet__deliver_signals();
 }
 
 int hornet__wait_for_work(void) {
-    if (hornet_timer_count == 0 && hornet__net_waiting() == 0 && hornet__pool_busy() == 0) {
-        return 0;
+    if (hornet_timer_count == 0 && hornet__net_waiting() == 0 && hornet__pool_busy() == 0 &&
+        !hornet__stops_wanted()) {
+        return 0;  // (once stop signals are wanted, one may yet come: a server waits for it)
     }
     int64_t timeout = -1;
     if (hornet_timer_count > 0) {
@@ -105,6 +107,7 @@ int hornet__wait_for_work(void) {
     hornet__poller_wait(timeout);
     hornet_fire_timers();
     hornet__pool_finished();
+    hornet__deliver_signals();
     return 1;
 }
 

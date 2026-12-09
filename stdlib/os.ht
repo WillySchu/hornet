@@ -32,6 +32,7 @@ blocking extern int hornet_path_exists(*byte path)
 blocking extern int hornet_rename(*byte old_path, *byte new_path)
 blocking extern int hornet_remove(*byte path)
 extern *byte hornet_system_error()
+extern chan[int] hornet_stop_signals()
 intrinsic *byte _raw_ptr(str s)
 intrinsic int _raw_len(str s)
 
@@ -157,3 +158,9 @@ def NoneResult remove(str path):
     if hornet_remove(to_cstring(path)) != 0:
         return Error('could not remove \'' + path + '\': ' + _system_reason())
     return none
+
+# The signals asking the program to stop, from now on: SIGINT (2) and SIGTERM (15); on Windows, Ctrl-C (2), and
+# Ctrl-Break, the console closing, logoff, and shutdown (15). They arrive on this channel (the same at each
+# call) instead of ending the program; one that comes while 4 are waiting in it still ends it.
+def chan[int] stop_signals():
+    return hornet_stop_signals()

@@ -1,10 +1,13 @@
 # serve [DIRECTORY [PORT]]: serve the files under DIRECTORY (default '.') on 127.0.0.1:PORT (default
 # 8000; 0 for any free port), logging each request to standard output. A path ending in '/' is its
-# index.html, and a directory's path without one is sent to it. Each connection is a task of its own.
+# index.html, and a directory's path without one is sent to it. Each connection is a task of its own. A stop
+# signal (Ctrl-C) stops it accepting connections, and it ends once those it has are answered; a second ends
+# it at once.
 from 'std:errors' import Error, IntResult, StrResult
 from 'std:fmt' import int_to_str, parse_int
-from 'std:http' import listen, respond, Header, Incoming, IncomingResult, Request, RequestResult, Response, ServerResult
-from 'std:os' import exists, get_args, read_file, write_stderr
+from 'std:http' import listen, respond, Header, Incoming, IncomingResult, Request, RequestResult, Response
+from 'std:http' import Server, ServerResult
+from 'std:os' import exists, get_args, read_file, stop_signals, write_stderr
 from 'std:strings' import ends_with, index_of_byte, lower, split
 
 def str content_type(str path):
@@ -95,13 +98,34 @@ def int main(int argc, *byte argv):
     if server is Error:
         _ = write_stderr('serve: ' + server.message + '\n')
         return 1
+    chan[int] stop = stop_signals()
     print('serving ' + directory + ' on http://127.0.0.1:' + int_to_str(server.port()) + '/')
+    chan[str] ended = chan[str](1)
+    task serving = spawn serve(server, directory, ended)
+    select:
+        recv(ended) as why:  # (it could accept no more)
+            _ = write_stderr(format('serve: {}\n', why))
+            return 1
+        recv(stop):
+            print('stopping')
+    server.close()  # (its accept ends; then the requests it has are answered)
+    select:
+        recv(ended):
+            return 0
+        recv(stop):
+            cancel(serving)
+            return 130
+
+# Accept connections until the server is closed, each answered by a task of its own; then, once they are,
+# say why it stopped on `ended`.
+def serve(Server server, str directory, chan[str] ended):
     group handlers
     while true:
         IncomingResult incoming = server.accept()
         if incoming is Error:
-            _ = write_stderr('serve: ' + incoming.message + '\n')
-            return 1
+            wait(handlers)
+            send(ended, incoming.message)
+            return
         spawn handle(directory, incoming) in handlers
 
 def handle(str directory, Incoming incoming):

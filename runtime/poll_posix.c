@@ -17,6 +17,7 @@ static int hornet_poller = -1;
 static int hornet_wakeup = -1;
 #endif
 #define HORNET_WAKEUP_COOKIE (-1)
+#define HORNET_SIGNALS_COOKIE (-2)
 
 void hornet__poller_start(void) {
     if (hornet__poller_on) {
@@ -40,6 +41,22 @@ void hornet__poller_start(void) {
     }
 #endif
     hornet__poller_on = 1;
+    hornet__poller_watch_signals();
+}
+
+void hornet__poller_watch_signals(void) {
+    int fd = hornet__signal_fd();
+    if (!hornet__poller_on || fd < 0) {
+        return;
+    }
+#ifdef __APPLE__
+    struct kevent watch;
+    EV_SET(&watch, fd, EVFILT_READ, EV_ADD, 0, 0, (void *)(intptr_t)HORNET_SIGNALS_COOKIE);
+    kevent(hornet_poller, &watch, 1, NULL, 0, NULL);
+#else
+    struct epoll_event watch = {.events = EPOLLIN, .data.u64 = (uint64_t)(int64_t)HORNET_SIGNALS_COOKIE};
+    epoll_ctl(hornet_poller, EPOLL_CTL_ADD, fd, &watch);
+#endif
 }
 
 void hornet__poller_arm(int fd, int64_t cookie, int reading, int writing) {
@@ -89,7 +106,7 @@ void hornet__poller_wait(int64_t timeout_ms) {
     int n = kevent(hornet_poller, NULL, 0, events, BATCH, timeout_ms < 0 ? NULL : &timeout);
     for (int i = 0; i < n; i++) {
         int64_t cookie = (int64_t)(intptr_t)events[i].udata;
-        if (cookie != HORNET_WAKEUP_COOKIE) {
+        if (cookie >= 0) {  // (a signal's pipe and the wakeup are for hornet__wait_for_work, after)
             int failed = (events[i].flags & (EV_EOF | EV_ERROR)) != 0;
             hornet__net_ready(cookie, events[i].filter == EVFILT_READ || failed,
                               events[i].filter == EVFILT_WRITE || failed);
@@ -106,6 +123,9 @@ void hornet__poller_wait(int64_t timeout_ms) {
             ssize_t got = read(hornet_wakeup, &count, sizeof count);
             (void)got;
             continue;
+        }
+        if (cookie == HORNET_SIGNALS_COOKIE) {
+            continue;  // (read by hornet__deliver_signals)
         }
         uint32_t what = events[i].events;
         int failed = (what & (EPOLLERR | EPOLLHUP)) != 0;

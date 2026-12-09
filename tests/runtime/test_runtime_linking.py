@@ -137,6 +137,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_sleep",
         "hornet_slice_grow_atomic",
         "hornet_spawn",
+        "hornet_stop_signals",
         "hornet_monotonic_ms",
         "hornet_system_error",
         "hornet_take",
