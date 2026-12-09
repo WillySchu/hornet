@@ -16,7 +16,7 @@ from semantic.errors import SemanticError
 from semantic.flow import (
     Scopes, always_ends, always_leaves, always_returns, conditions_after, conjuncts, contains_reachable_break,
 )
-from semantic.type_resolution import shared_part
+from semantic.sendable import refuse_crossing
 from typesys import SCOPE_KINDS, Type, TypeKind
 
 
@@ -267,18 +267,12 @@ class StatementChecker:
             f"{declared.kind.name.lower()}[{result}], not a {declared}", call)
 
     def _check_spawned_parameters(self, name: str, call: Call) -> None:
-        """A task's arguments are copied to it, and so far they may hold nothing that points into memory
-        (no slice, dict, or pointer, in any part): what a task has is its own."""
+        """A task's arguments are copied to it (semantic/sendable.py): what a task has is its own."""
         param_types = self.decls.functions[name][0]
-        method = call.receiver is not None
-        params = ['the receiver'] * method + [f"parameter {i}" for i in range(1, len(param_types) + 1 - method)]
-        for what, param_type in zip(params, param_types):
-            shared = shared_part(param_type, self.decls.structs, self.decls.sum_types)
-            if shared is not None:
-                holds = f"a {param_type}" if shared == param_type else f"{param_type}, which holds a {shared}"
-                raise SemanticError(
-                    f"Can't spawn '{shown(call.name)}': its {what} is {holds}, and would share memory with the "
-                    f"spawner -- a task's arguments can't hold a slice, dict, or pointer yet", call)
+        args = ([call.receiver] if call.receiver is not None else []) + list(call.args)
+        for i, param_type in enumerate(param_types):
+            arg = args[i] if i < len(args) else call  # (a variadic parameter's arguments: the call)
+            refuse_crossing(param_type, self.decls.structs, self.decls.sum_types, "to a task", arg)
 
     def _what_gives(self, expr: Node) -> str:
         """Checked `expr` as the subject of a sentence about its value: a call by what it calls."""

@@ -54,11 +54,9 @@ def _lines(*lines: str) -> str:
     ("Point p = Point(1, 2)\n    spawn p.move()", "Method 'move' of 'Point' has a pointer receiver, so it can't be"),
     ("spawn missing()", "Call to undeclared function 'missing'"),
     ("spawn f('one')", "Argument 1 to 'f' should be int, got str"),
-    # Its arguments can't share memory with the spawner.
-    ("spawn total([1])", r"Can't spawn 'total': its parameter 1 is a \[\]int, and would share memory with the "
-                         r"spawner -- a task's arguments can't hold a slice, dict, or pointer yet"),
-    ("spawn held(Holder(none))", r"its parameter 1 is Holder, which holds a \*int, and would share memory"),
-    ("spawn many(1, 2)", r"its parameter 1 is a \[\]int"),
+    # Its arguments are copied to it, and some can't be (tests/test_send_rule.py).
+    ("spawn held(Holder(none))", r"Can't send a Holder to a task: its field 'at' is a pointer to a plain value, "
+                                 r"which isn't copied to another task -- send the value itself"),
     # What it gives must be what the task or group is of.
     ("spawn f(1)", r"'f' gives a value \(int\) that nothing would use -- keep its task \(`task\[int\] t = spawn"),
     ("task[int] t = spawn g()", r"'g' gives nothing, so it is spawned as a task without a result type, not a "

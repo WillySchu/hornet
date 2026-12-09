@@ -42,8 +42,17 @@ struct hornet_chan {
     int64_t count, head;  // how many are in it, from the one at `head`
     int64_t closed;
     const char *made;  // where: `file:line:col`, or ''
+    const unsigned char *deep;  // a value's type descriptor, if each passed on is copied deep (deep_copy.c)
     struct hornet_queue senders, receivers;
 };
+
+// A value passed on, from `from` to `to`: into the buffer, or to a receiver. What arrives is its own.
+static inline __attribute__((always_inline)) void hornet_pass(struct hornet_chan *chan, void *to, const void *from) {
+    memcpy(to, from, (size_t)chan->size);
+    if (chan->deep != NULL) {
+        hornet_deep_copy(to, chan->deep);
+    }
+}
 
 static void hornet_enqueue(struct hornet_queue *queue, struct hornet_chan *chan, struct hornet_waiter *waiter) {
     waiter->chan = chan;
@@ -98,8 +107,10 @@ const char *hornet__waiter_made(const struct hornet_waiter *waiter) {
     return waiter != NULL && waiter->cases == NULL && waiter->chan != NULL ? waiter->chan->made : NULL;
 }
 
-// `chan[T](n)`: a new channel, with room for `capacity` values of `size` bytes each.
-void *hornet_chan_new(int64_t capacity, int64_t size, int64_t holds_pointers, const char *made) {
+// `chan[T](n)`: a new channel, with room for `capacity` values of `size` bytes each, each copied deep if
+// `deep` (their type's descriptor) isn't NULL.
+void *hornet_chan_new(int64_t capacity, int64_t size, int64_t holds_pointers, const unsigned char *deep,
+                      const char *made) {
     if (capacity < 0) {
         char message[64];
         int length = snprintf(message, sizeof message, "negative channel capacity: %lld", (long long)capacity);
@@ -110,6 +121,7 @@ void *hornet_chan_new(int64_t capacity, int64_t size, int64_t holds_pointers, co
     chan->holds_pointers = holds_pointers;
     chan->capacity = capacity;
     chan->made = made;
+    chan->deep = deep;
     if (capacity > 0 && size > 0) {
         char *buffer = hornet__alloc_items(capacity, size, (int)holds_pointers);
         chan->buffer = buffer;  // (after: `chan` is on the stack while it is allocated)
@@ -128,14 +140,14 @@ static int hornet_try_send(struct hornet_chan *chan, const void *value, const ch
     }
     struct hornet_waiter *receiver = chan->receivers.first;
     if (receiver != NULL) {
-        memcpy(receiver->value, value, (size_t)chan->size);
+        hornet_pass(chan, receiver->value, value);
         hornet_wake(receiver, 1, 0);
         return 1;
     }
     if (chan->count < chan->capacity) {
         int64_t tail = (chan->head + chan->count) % chan->capacity;
-        memcpy(chan->buffer + tail * chan->size, value, (size_t)chan->size);
-        chan->count++;
+        chan->count++;  // (first: a collection while it is copied finds it)
+        hornet_pass(chan, chan->buffer + tail * chan->size, value);
         return 1;
     }
     return 0;
@@ -150,14 +162,14 @@ static int hornet_try_receive(struct hornet_chan *chan, void *value) {
         chan->count--;
         if (sender != NULL) {  // its value takes the room made
             int64_t tail = (chan->head + chan->count) % chan->capacity;
-            memcpy(chan->buffer + tail * chan->size, sender->value, (size_t)chan->size);
             chan->count++;
+            hornet_pass(chan, chan->buffer + tail * chan->size, sender->value);
             hornet_wake(sender, 1, 1);
         }
         return 1;
     }
     if (sender != NULL) {
-        memcpy(value, sender->value, (size_t)chan->size);
+        hornet_pass(chan, value, sender->value);
         hornet_wake(sender, 1, 1);
         return 1;
     }

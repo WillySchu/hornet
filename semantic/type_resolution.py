@@ -28,26 +28,6 @@ TYPE_NAMES = {
 VALID_DICT_KEY_TYPES = INTEGER_TYPES | {Type.BOOL, Type.STR}
 
 
-def shared_part(t: Type, structs: Dict[str, StructInfo], sum_types: Dict[str, SumTypeInfo],
-                seen: Optional[set] = None) -> Optional[Type]:
-    """The part of `t` that a copy of a value of it would share with the original, where that isn't
-    meant (a slice, dict, pointer, task, or group: a channel and a str's bytes are shared by design),
-    or None."""
-    seen = set() if seen is None else seen
-    if t.kind in (TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER) or t.kind in SCOPE_KINDS:
-        return t
-    if t.kind == TypeKind.ARRAY:
-        return shared_part(t.element_type, structs, sum_types, seen)
-    parts = []
-    if t.kind == TypeKind.STRUCT and t.struct_name not in seen:
-        seen.add(t.struct_name)
-        parts = list(structs[t.struct_name].fields.values())
-    if t.kind == TypeKind.SUM:
-        parts = sum_types[t.sum_type_name].variants
-    return next((shared for shared in (shared_part(part, structs, sum_types, seen) for part in parts)
-                 if shared is not None), None)
-
-
 def refuse_held_scope_type(t: Type, holder: str, node: Optional[Node]) -> None:
     """A task or a group is only a local or a parameter: `holder` ("a slice's element", ...) can't be one."""
     if t.kind in SCOPE_KINDS:

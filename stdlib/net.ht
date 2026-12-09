@@ -1,11 +1,11 @@
 # TCP connections, made and listened for, through the runtime: C's sockets differ between systems.
-from 'c' import from_cstring, to_cstring, from_raw_parts, hornet_alloc_atomic, memcpy
+from 'c' import from_cstring, to_cstring, from_raw_parts
 from 'errors' import Error, IntResult, StrResult
 from 'fmt' import int_to_str
 from 'strings' import index_of_byte
 
 extern int hornet_tcp_connect(*byte host, int port, int timeout_ms)
-extern int hornet_tcp_read(int socket, *byte buf, int count)
+extern *byte hornet_tcp_read(int socket, *int got)
 extern int hornet_tcp_write(int socket, *byte buf, int n)
 extern int hornet_tcp_close(int socket)
 extern *byte hornet_net_error()
@@ -16,15 +16,13 @@ extern int hornet_tcp_finish(int socket)
 intrinsic *byte _raw_ptr(str s)
 intrinsic int _raw_len(str s)
 
-const int _CHUNK = 65536
-
 def str _reason():
     return from_cstring(hornet_net_error())
 
-# An open connection: Conn c = ...; c.write('ping'); c.read(); c.close().
+# An open connection: Conn c = ...; c.write('ping'); c.read(); c.close(). It is the runtime's id for its
+# socket, so it can be sent to another task (after a close, each copy's calls fail, with "closed").
 type Conn struct:
     int _socket
-    *byte _chunk  # where a read arrives, before it is copied out
 
     # Send all of `data`; how many bytes that was.
     def IntResult write(c, str data):
@@ -34,14 +32,13 @@ type Conn struct:
 
     # What has arrived, up to 64 KB, waiting if nothing has yet; '' once the other side has closed.
     def StrResult read(c):
-        int n = hornet_tcp_read(c._socket, c._chunk, _CHUNK)
-        if n < 0:
+        int got = 0
+        *byte data = hornet_tcp_read(c._socket, &got)
+        if got < 0:
             return Error('read failed: ' + _reason())
-        if n == 0:
+        if got == 0:
             return ''
-        *byte copy = hornet_alloc_atomic(n)
-        memcpy(copy, c._chunk, n)
-        return from_raw_parts(copy, n)
+        return from_raw_parts(data, got)
 
     def close(c):
         _ = hornet_tcp_close(c._socket)
@@ -63,12 +60,11 @@ def ConnResult connect(str host, int port, int timeout_ms):
     int socket = hornet_tcp_connect(to_cstring(host), port, timeout_ms)
     if socket < 0:
         return Error('could not connect to ' + host + ': ' + _reason())
-    return Conn(socket, hornet_alloc_atomic(_CHUNK))
+    return Conn(socket)
 
 # A socket listening for connections: Listener l = ...; ConnResult c = l.accept(5000); l.close().
 type Listener struct:
     int _socket
-    *byte _chunk  # where its connections' reads arrive (each is copied out at once)
 
     # The next connection made to it, waiting for one. A positive `timeout_ms` bounds each read and
     # write on the connection; 0 waits as long as the system does.
@@ -76,7 +72,7 @@ type Listener struct:
         int socket = hornet_tcp_accept(l._socket, timeout_ms)
         if socket < 0:
             return Error('could not accept a connection: ' + _reason())
-        return Conn(socket, l._chunk)
+        return Conn(socket)
 
     # The port it listens on: the one the system chose, if it was asked for port 0.
     def int port(l):
@@ -98,4 +94,4 @@ def ListenerResult listen(str host, int port):
     int socket = hornet_tcp_listen(to_cstring(host), port)
     if socket < 0:
         return Error('could not listen on ' + where + ': ' + _reason())
-    return Listener(socket, hornet_alloc_atomic(_CHUNK))
+    return Listener(socket)

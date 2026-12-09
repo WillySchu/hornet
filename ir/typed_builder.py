@@ -21,8 +21,8 @@ from ir.tasks import PARKING_ROUTINES, is_spawn_entry
 from ops import BinaryOp, UnaryOp
 from typesys import (
     DICT_HEADER_SIZE, DICT_HOLDS_POINTERS_FIELD, DICT_KEY_OFFSET_FIELD, DICT_STRIDE_FIELD, DICT_VALUE_OFFSET_FIELD,
-    PAYLOADLESS, SCOPE_KINDS, SUM_PAYLOAD_OFFSET, Type, TypeKind, dict_bucket_layout, field_offsets, holds_pointers,
-    type_byte_width,
+    PAYLOADLESS, SCOPE_KINDS, SUM_PAYLOAD_OFFSET, Type, TypeKind, crosses_deep, dict_bucket_layout, field_offsets,
+    holds_pointers, type_byte_width,
 )
 
 # (A task, a group, or a channel is a pointer to the runtime's record of it: the IR has it as a `*byte`.)
@@ -901,9 +901,14 @@ class TypedFunctionBuilder:
         """`type_`'s zero value, at `dst`: what is given storage where typed node `at` is (where a channel in
         it was made, the runtime says if it waits for ever)."""
         kind = type_.kind
-        if kind == TypeKind.SUM:  # its `none` variant
+        if kind == TypeKind.SUM:  # its `none` variant; or, without one, its first variant's zero value
             variants = self.ir_program.sum_type_registry[type_.sum_type_name].variants
-            return [IRStore(address=dst, value=IRConst(variants.index(Type.NONE), Type.INT32), value_type=Type.INT32)]
+            tag = variants.index(Type.NONE) if Type.NONE in variants else 0
+            ir = [IRStore(address=dst, value=IRConst(tag, Type.INT32), value_type=Type.INT32)]
+            if variants[tag] in PAYLOADLESS:
+                return ir
+            payload_ir, payload = self.offset(dst, SUM_PAYLOAD_OFFSET)
+            return ir + payload_ir + self.zero_into(payload, variants[tag], at)
         if kind == TypeKind.STR:
             ir, ptr, length = self.str_value(t.StrLit(Type.STR, ''))
             return ir + self.write_str(dst, ptr, length)
@@ -1272,9 +1277,18 @@ class TypedFunctionBuilder:
         node `at` is."""
         element, channel = chan_type.element_type, self.temp(chan_type)
         where_ir, where = self.where(at) if at is not None else ([], IRConst(0, Type.INT64))
-        return where_ir + [IRCall(dst=channel, name='hornet_chan_new', args=[
+        deep_ir, deep = self.deep_descriptor(element)
+        return where_ir + deep_ir + [IRCall(dst=channel, name='hornet_chan_new', args=[
             capacity, IRConst(self.width(element), Type.INT64), IRConst(int(self.holds_pointers(element)), Type.INT64),
-            where])], channel
+            deep, where])], channel
+
+    def deep_descriptor(self, type_: Type) -> tuple:
+        """(IR, value): the address of `type_`'s descriptor if a value of it crosses to another task as a deep
+        copy (typesys.crossing_kind), else 0."""
+        if not crosses_deep(type_, self.ir_program.struct_registry, self.ir_program.sum_type_registry):
+            return [], IRConst(0, Type.INT64)
+        address = self.temp()
+        return [IRStaticDataAddress(dst=address, label=type_descriptor(self.ir_program, type_))], address
 
     def select(self, s: t.Select) -> list:
         """Each arm's channel, and a send's value, evaluated in order into an array of cases in the frame;
@@ -1329,9 +1343,12 @@ class TypedFunctionBuilder:
             block = self.temp()
             ir.append(self.allocation(block, self.width(e.block), self.holds_pointers(e.block), count=1))
             offsets = self.field_offsets(e.block)
-            for i, arg in enumerate(e.args):
+            fields = self.ir_program.struct_registry[e.block.struct_name].fields
+            for i, arg in enumerate(e.args):  # (each the task's own: copied deep if it holds what would be shared)
                 offset_ir, address = self.offset(block, offsets[f"a{i}"])
-                ir += offset_ir + self.store(address, arg)
+                deep_ir, desc = self.deep_descriptor(fields[f"a{i}"])
+                copy = [IRCall(dst=None, name='hornet_deep_copy', args=[address, desc])] if deep_ir else []
+                ir += offset_ir + self.store(address, arg) + deep_ir + copy
         else:
             block = IRConst(0, Type.INT64)
         group_ir, group = self.value(e.group) if e.group is not None else ([], IRConst(0, Type.INT64))

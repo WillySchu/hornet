@@ -47,6 +47,7 @@ EXPECTED_EXIT_CODES = {
     'spawn_join': 3,  # 200,000 short tasks, a thousand at a time in a group: spawning, switching, and joining
     'chan_pipeline': 96,  # a million values through buffered and unbuffered channels, and selects
     'task_ping': 64,  # a counter passed between two tasks a million times: a switch each pass
+    'send_copy': 248,  # a slice of 1,000 structs sent 10,000 times, each a copy
 }
 
 # How many times each benchmark's compiled binary is run. A register wrongly shared between two

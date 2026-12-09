@@ -291,6 +291,12 @@ static inline uint64_t read_desc_word(const unsigned char *desc, int64_t index) 
     return value;
 }
 
+// ---- Deep copies (deep_copy.c).
+
+// The value at `value`, a bit copy of one of type `desc`, made its own: each slice, dict, and pointer's
+// target in it copied, for another task.
+void hornet_deep_copy(void *value, const unsigned char *desc);
+
 // ---- Formatting (format.c).
 
 // Format the value at value_addr per type_desc (type_desc[0] is the kind tag).

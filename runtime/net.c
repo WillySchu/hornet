@@ -1,7 +1,12 @@
 // TCP connections, for stdlib/net.ht.
 //
 // A socket is an int on POSIX and a SOCKET on Windows, where it isn't a file descriptor either:
-// reading, writing, and closing one have calls of their own. Hornet sees an int64 everywhere.
+// reading, writing, and closing one have calls of their own. Hornet sees an id instead: its place in a
+// table of sockets here, and how many sockets that place had had (its generation), so that a use after a
+// close fails, with "closed", rather than reaching whatever socket the system has given the number to
+// since. (A Conn, which holds the id, can be in several tasks at once.)
+//
+// What a read gets is copied out of one buffer here into memory of its own: no buffer per socket.
 #include "internal.h"
 #ifndef _WIN32
 #include <netinet/in.h>
@@ -35,6 +40,66 @@ const char *hornet_net_error(void) {
 
 static void hornet_net_set_error(const char *text) {
     snprintf(hornet_net_error_text, sizeof hornet_net_error_text, "%s", text);
+}
+
+struct hornet_socket_slot {
+    hornet_socket s;
+    uint32_t generation;  // (odd while in use)
+};
+
+static struct hornet_socket_slot *hornet_sockets;  // C memory
+static int64_t hornet_socket_count, hornet_socket_capacity;
+static int64_t *hornet_free_slots;  // places closed sockets left, to be used again
+static int64_t hornet_free_count;
+
+// `s`'s id: a place in the table, and its generation.
+static int64_t hornet_socket_id(hornet_socket s) {
+    int64_t index;
+    if (hornet_free_count > 0) {
+        index = hornet_free_slots[--hornet_free_count];
+    } else {
+        if (hornet_socket_count == hornet_socket_capacity) {
+            int64_t capacity = hornet_socket_capacity ? 2 * hornet_socket_capacity : 64;
+            struct hornet_socket_slot *grown = realloc(hornet_sockets, (size_t)capacity * sizeof *grown);
+            int64_t *free_grown = realloc(hornet_free_slots, (size_t)capacity * sizeof *free_grown);
+            if (grown == NULL || free_grown == NULL) {
+                hornet__out_of_memory(capacity, (int64_t)sizeof *grown);
+            }
+            hornet_sockets = grown;
+            hornet_free_slots = free_grown;
+            hornet_socket_capacity = capacity;
+        }
+        index = hornet_socket_count++;
+        hornet_sockets[index].generation = 0;
+    }
+    struct hornet_socket_slot *slot = &hornet_sockets[index];
+    slot->s = s;
+    slot->generation++;
+    return (int64_t)slot->generation << 32 | index;
+}
+
+// The socket `id` is, or HORNET_NO_SOCKET (and the error "closed") if it was closed.
+static hornet_socket hornet_socket_of(int64_t id) {
+    int64_t index = id & 0xffffffff;
+    uint32_t generation = (uint32_t)((uint64_t)id >> 32);
+    if (id <= 0 || index >= hornet_socket_count || hornet_sockets[index].generation != generation ||
+        generation % 2 == 0) {
+        hornet_net_set_error("closed");
+        return HORNET_NO_SOCKET;
+    }
+    return hornet_sockets[index].s;
+}
+
+// Close the socket `id` is: its place to be used again. 0, or -1 if it was already.
+static int64_t hornet_socket_close_id(int64_t id) {
+    hornet_socket s = hornet_socket_of(id);
+    if (s == HORNET_NO_SOCKET) {
+        return -1;
+    }
+    int64_t index = id & 0xffffffff;
+    hornet_sockets[index].generation++;
+    hornet_free_slots[hornet_free_count++] = index;
+    return hornet_socket_close(s) == 0 ? 0 : -1;
 }
 
 // Record the system's reason for the socket call that just failed.
@@ -149,16 +214,26 @@ int64_t hornet_tcp_connect(const char *host, int64_t port, int64_t timeout_ms) {
         s = HORNET_NO_SOCKET;
     }
     freeaddrinfo(found);
-    return s == HORNET_NO_SOCKET ? -1 : (int64_t)s;
+    return s == HORNET_NO_SOCKET ? -1 : hornet_socket_id(s);
 }
 
-// Up to `len` bytes from a connection: how many arrived, 0 once the other side has closed, -1 on
-// an error.
-int64_t hornet_tcp_read(int64_t sock, char *ptr, int64_t len) {
-    for (;;) {
-        int64_t n = recv((hornet_socket)sock, ptr, len > 1 << 30 ? 1 << 30 : (int)len, 0);
-        if (n >= 0) {
-            return n;
+// What has arrived on a connection, up to 64 KB, in memory of its own (how much in *got); NULL with *got 0
+// once the other side has closed, or -1 on an error.
+char *hornet_tcp_read(int64_t id, int64_t *got) {
+    static char arrived[65536];
+    hornet_socket s = hornet_socket_of(id);
+    *got = -1;
+    for (int64_t n; s != HORNET_NO_SOCKET;) {
+        n = recv(s, arrived, (int)sizeof arrived, 0);
+        if (n > 0) {
+            char *copy = hornet__alloc_items(n, 1, 0);
+            memcpy(copy, arrived, (size_t)n);
+            *got = n;
+            return copy;
+        }
+        if (n == 0) {
+            *got = 0;
+            return NULL;
         }
 #ifndef _WIN32
         if (errno == EINTR) {
@@ -166,16 +241,21 @@ int64_t hornet_tcp_read(int64_t sock, char *ptr, int64_t len) {
         }
 #endif
         hornet_net_failed();
-        return -1;
+        break;
     }
+    return NULL;
 }
 
 // Send all `len` bytes to a connection; -1 on an error.
-int64_t hornet_tcp_write(int64_t sock, const char *ptr, int64_t len) {
+int64_t hornet_tcp_write(int64_t id, const char *ptr, int64_t len) {
+    hornet_socket sock = hornet_socket_of(id);
+    if (sock == HORNET_NO_SOCKET) {
+        return -1;
+    }
     int64_t done = 0;
     while (done < len) {
         int64_t left = len - done;
-        int64_t n = send((hornet_socket)sock, ptr + done, left > 1 << 30 ? 1 << 30 : (int)left, HORNET_SEND_FLAGS);
+        int64_t n = send(sock, ptr + done, left > 1 << 30 ? 1 << 30 : (int)left, HORNET_SEND_FLAGS);
         if (n < 0) {
 #ifndef _WIN32
             if (errno == EINTR) {
@@ -190,8 +270,8 @@ int64_t hornet_tcp_write(int64_t sock, const char *ptr, int64_t len) {
     return done;
 }
 
-int64_t hornet_tcp_close(int64_t sock) {
-    return hornet_socket_close((hornet_socket)sock);
+int64_t hornet_tcp_close(int64_t id) {
+    return hornet_socket_close_id(id);
 }
 
 // Listen on `port` of `host` (an address or a name; "" for all of this machine's), on the first of
@@ -227,17 +307,18 @@ int64_t hornet_tcp_listen(const char *host, int64_t port) {
         s = HORNET_NO_SOCKET;
     }
     freeaddrinfo(found);
-    return s == HORNET_NO_SOCKET ? -1 : (int64_t)s;
+    return s == HORNET_NO_SOCKET ? -1 : hornet_socket_id(s);
 }
 
 // The next connection made to a listening socket, waiting for one. A positive `timeout_ms` bounds
 // each read and write on it. The connection's socket, or -1.
-int64_t hornet_tcp_accept(int64_t listener, int64_t timeout_ms) {
-    for (;;) {
-        hornet_socket s = accept((hornet_socket)listener, NULL, NULL);
+int64_t hornet_tcp_accept(int64_t listener_id, int64_t timeout_ms) {
+    hornet_socket listener = hornet_socket_of(listener_id);
+    while (listener != HORNET_NO_SOCKET) {
+        hornet_socket s = accept(listener, NULL, NULL);
         if (s != HORNET_NO_SOCKET) {
             hornet_net_configure(s, timeout_ms);
-            return (int64_t)s;
+            return hornet_socket_id(s);
         }
 #ifndef _WIN32
         if (errno == EINTR || errno == ECONNABORTED) {  // (one that closed before it was taken)
@@ -247,13 +328,18 @@ int64_t hornet_tcp_accept(int64_t listener, int64_t timeout_ms) {
         hornet_net_failed();
         return -1;
     }
+    return -1;
 }
 
 // The port a socket is on, or -1.
-int64_t hornet_tcp_local_port(int64_t sock) {
+int64_t hornet_tcp_local_port(int64_t id) {
     struct sockaddr_storage address;
     socklen_t size = sizeof address;
-    if (getsockname((hornet_socket)sock, (struct sockaddr *)&address, &size) != 0) {
+    hornet_socket sock = hornet_socket_of(id);
+    if (sock == HORNET_NO_SOCKET) {
+        return -1;
+    }
+    if (getsockname(sock, (struct sockaddr *)&address, &size) != 0) {
         hornet_net_failed();
         return -1;
     }
@@ -266,8 +352,11 @@ int64_t hornet_tcp_local_port(int64_t sock) {
 // Close a connection once what was written has gone: say nothing more will be, and read what the
 // other side still sends (for up to a second, and a megabyte) until it closes too. Closing with
 // what it sent unread would reset the connection, which can lose what was written before it arrives.
-int64_t hornet_tcp_finish(int64_t sock) {
-    hornet_socket s = (hornet_socket)sock;
+int64_t hornet_tcp_finish(int64_t id) {
+    hornet_socket s = hornet_socket_of(id);
+    if (s == HORNET_NO_SOCKET) {
+        return -1;
+    }
 #ifdef _WIN32
     shutdown(s, SD_SEND);
     DWORD wait = 1000;
@@ -284,5 +373,5 @@ int64_t hornet_tcp_finish(int64_t sock) {
         }
         drained += n;
     }
-    return hornet_socket_close(s);
+    return hornet_socket_close_id(id);
 }

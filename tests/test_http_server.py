@@ -387,3 +387,80 @@ def test_the_serve_example(tmp_path):
     assert out.splitlines() == [
         "GET / 200", "GET /style.css 200", "GET /sub 301", "GET /sub/ 200", "GET /missing 404",
         "GET /../secret.txt 404", "GET /sub/%2e%2e/%2e%2e/secret.txt 404", "DELETE / 405"]
+
+
+# Each request answered by a task of its own, which is given the request (copied: its own) and the server.
+SPAWNING = """\
+from 'std:errors' import Error
+from 'std:http' import listen, Header, Request, RequestResult, Response, Server, ServerResult
+
+def handle(Server s, Request r):
+    r.headers = append(r.headers, Header('X-Added', 'by the task'))
+    _ = s.respond(r, Response(200, '', [], format('{} headers\\n', len(r.headers))))
+
+def int main():
+    ServerResult s = listen('127.0.0.1', 0)
+    if s is Error:
+        return 1
+    print(s.port())
+    while true:
+        RequestResult r = s.next()
+        if r is Error:
+            return 1
+        if r.path == '/stop':
+            _ = s.respond(r, Response(200, '', [], 'bye\\n'))
+            s.close()
+            return 0
+        spawn handle(s, r)  # (waited for at the end of the turn round the loop)
+        print(len(r.headers))
+"""
+
+# PORT: a connection's copies, one closed, then used.
+CLOSED = """\
+from 'std:errors' import Error
+from 'std:fmt' import parse_int
+from 'std:net' import connect, Conn, ConnResult
+from 'std:os' import get_args
+
+def int main(int argc, *byte argv):
+    ConnResult c = connect('127.0.0.1', must(parse_int(get_args(argc, argv)[1])), 5000)
+    if c is Error:
+        return 1
+    Conn copy = c
+    c.close()
+    if copy.write('x') is Error as e:
+        print(e.message)
+    if copy.read() is Error as e:
+        print(e.message)
+    return 0
+
+def int must(IntResult n):
+    if n is int:
+        return n
+    return 0
+""".replace("from 'std:fmt' import parse_int", "from 'std:errors' import IntResult\nfrom 'std:fmt' import parse_int")
+
+
+def test_a_request_answered_by_a_task_of_its_own(tmp_path_factory):
+    for target in E2E_TARGETS:
+        running = Running(target, [_built(tmp_path_factory, SPAWNING, target)])
+        try:
+            assert _request(running.port, b"GET / HTTP/1.1\r\nHost: x\r\nA: 1\r\n\r\n").endswith(b"\r\n\r\n3 headers\n")
+            assert running.stop() == (0, "2\n", ""), target  # (the request's own headers: the task had a copy)
+        finally:
+            if running.process.poll() is None:
+                running.kill()
+
+
+def test_a_closed_connection_s_copies_fail_as_closed(tmp_path_factory):
+    listening = socket.socket()
+    listening.bind(("127.0.0.1", 0))
+    listening.listen(1)
+    try:
+        for target in E2E_TARGETS:
+            r = run_binary(target, [_built(tmp_path_factory, CLOSED, target), listening.getsockname()[1]],
+                           capture_output=True, text=True, timeout=60)
+            assert (r.returncode, r.stdout) == (0, "write failed: closed\nread failed: closed\n"), target
+            listening.accept()[0].close()
+    finally:
+        listening.close()

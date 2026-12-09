@@ -746,6 +746,61 @@ static void test_self_referential_struct(void) {
     free(s);
 }
 
+static void test_deep_copy_follows_a_long_ring_without_recursing(void) {
+    // struct Node: int value; *Node next -- a ring of 100,000, copied from a pointer into it.
+    enum { RING = 100000 };
+    uint64_t int_desc[] = {HORNET_TYPEDESC_INT};
+    static uint64_t node_desc[9], pointer_desc[3];
+    uint64_t node_words[] = {HORNET_TYPEDESC_STRUCT | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"Node", 2,
+                             (uint64_t)"value", (uint64_t)int_desc, 0, (uint64_t)"next", (uint64_t)pointer_desc, 8};
+    memcpy(node_desc, node_words, sizeof node_words);
+    pointer_desc[0] = HORNET_TYPEDESC_POINTER | HORNET_TYPEDESC_DEEP;
+    pointer_desc[1] = (uint64_t)node_desc;
+    pointer_desc[2] = 16;
+    struct node {
+        int64_t value;
+        struct node *next;
+    };
+    struct node *first = hornet__heap_alloc(sizeof *first, 1, 1), *last = first;
+    for (int64_t i = 1; i < RING; i++) {
+        struct node *made = hornet__heap_alloc(sizeof *made, 1, 1);
+        made->value = i;
+        last->next = made;
+        last = made;
+    }
+    last->next = first;
+    struct node *copy = first;
+    hornet_deep_copy(&copy, (const unsigned char *)pointer_desc);
+    int64_t count = 0, same = 0;
+    struct node *at = copy, *original = first;
+    do {
+        same += at->value == original->value && at != original;
+        at = at->next;
+        original = original->next;
+        count++;
+    } while (at != copy && count <= RING);
+    CHECK(count == RING && same == RING);
+}
+
+static void test_deep_copy_keeps_a_slice_shared_within_the_value_and_copies_its_window(void) {
+    // struct Two: []int a; []int b; []int part -- a and b the same slice, part a window of it.
+    uint64_t int_desc[] = {HORNET_TYPEDESC_INT};
+    uint64_t slice_desc[] = {HORNET_TYPEDESC_SLICE | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"[]int",
+                             (uint64_t)int_desc, 8};
+    uint64_t two_desc[] = {HORNET_TYPEDESC_STRUCT | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"Two", 3,
+                           (uint64_t)"a", (uint64_t)slice_desc, 0, (uint64_t)"b", (uint64_t)slice_desc, 24,
+                           (uint64_t)"part", (uint64_t)slice_desc, 48};
+    int64_t *backing = hornet__heap_alloc(8 * 8, 0, 1);
+    for (int64_t i = 0; i < 8; i++) {
+        backing[i] = i;
+    }
+    struct hornet_slice two[3] = {{backing, 4, 8}, {backing, 4, 8}, {backing + 1, 2, 7}};
+    hornet_deep_copy(two, (const unsigned char *)two_desc);
+    CHECK(two[0].ptr == two[1].ptr && two[0].ptr != backing && two[0].len == 4 && two[0].cap == 4);
+    CHECK(two[2].ptr != two[0].ptr && two[2].ptr != backing + 1 && two[2].len == 2 && two[2].cap == 2);
+    CHECK(((int64_t *)two[0].ptr)[3] == 3 && ((int64_t *)two[2].ptr)[0] == 1 && ((int64_t *)two[2].ptr)[1] == 2);
+}
+
 // Under the address sanitizer, locals stay on the stack, where the collector looks for them (it would
 // otherwise move them elsewhere, to catch their use after their function returns).
 const char *__asan_default_options(void);
@@ -794,6 +849,8 @@ int main(void) {
     test_dict_bucket_layout();
     test_buffer_growth_stress();
     test_hornet_print_end_to_end();
+    test_deep_copy_follows_a_long_ring_without_recursing();
+    test_deep_copy_keeps_a_slice_shared_within_the_value_and_copies_its_window();
 
     if (g_failures == 0) {
         printf("all tests passed\n");

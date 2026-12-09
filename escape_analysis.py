@@ -272,9 +272,15 @@ class EscapeAnalyzer:
             return {EXT}
         if isinstance(e, t.Call):
             return self._call(e)
-        if isinstance(e, (t.Spawn, t.Wait, t.Cancel, t.Join, t.Send, t.Recv, t.Close)):
-            # The runtime's: a spawn's arguments are copied to its task, as a sent value is to the channel, and
-            # what a task, a group, or a receive gives is from elsewhere (so held there, as far as this frame goes).
+        if isinstance(e, (t.Spawn, t.Send)):
+            # A spawn's arguments are copied to its task, deep, as a sent value is (from this frame, while the
+            # sender waits): only the copies leave.
+            for child in _children(e):
+                self.vals(child)
+            return {EXT}
+        if isinstance(e, (t.Wait, t.Cancel, t.Join, t.Recv, t.Close)):
+            # The runtime's: what a task, a group, or a receive gives is from elsewhere (so held there, as far
+            # as this frame goes).
             for child in _children(e):
                 self._escape(self.vals(child))
             return {EXT}

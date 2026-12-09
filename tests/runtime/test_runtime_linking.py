@@ -93,6 +93,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_chan_new",
         "hornet_close",
         "hornet_close_fd",
+        "hornet_deep_copy",
         "hornet_error_message",
         "hornet_exit",
         "hornet_format_begin",

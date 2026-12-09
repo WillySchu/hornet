@@ -194,7 +194,8 @@ void hornet_panic_missing_key(const char *msg, const unsigned char *key_desc) {
     struct hornet_buf buf = {hornet__scratch_alloc(64), 0, 64, 1};
     hornet_buf_append_cstr(&buf, msg);
     hornet_buf_append_cstr(&buf, ": ");
-    if (read_desc_word(key_desc, 0) == HORNET_TYPEDESC_STR && hornet_missing_str_key.len > HORNET_PANIC_KEY_BYTES) {
+    if ((read_desc_word(key_desc, 0) & HORNET_TYPEDESC_MASK) == HORNET_TYPEDESC_STR &&
+        hornet_missing_str_key.len > HORNET_PANIC_KEY_BYTES) {
         char rest[48];
         hornet_buf_append_byte(&buf, '\'');
         hornet_buf_append_bytes(&buf, hornet_missing_str_key.ptr, HORNET_PANIC_KEY_BYTES);

@@ -13,7 +13,7 @@ from ops import UnaryOp
 from parser import ArrayLiteral, Call, Field, Index, Node, Spread, Unary, Variable
 from scopes import display_name as shown
 from semantic.errors import SemanticError
-from semantic.type_resolution import shared_part
+from semantic.sendable import refuse_crossing
 from typesys import BYTE_SLICE, INTEGER_TYPES, SCOPE_KINDS, StructInfo, SumTypeInfo, Type, TypeKind
 import typed_ast as typed
 
@@ -301,15 +301,10 @@ class CallChecker:
         return chan_type
 
     def check_sent(self, value: Node, chan_type: Type) -> None:
-        """A value sent on a channel of `chan_type`: one of its element type, which (so far) shares no memory
-        with the sender."""
+        """A value sent on a channel of `chan_type`: one of its element type, which can cross to another task
+        (semantic/sendable.py)."""
         self._check_arg(value, chan_type.element_type, 2, "'send'")
-        shared = shared_part(chan_type.element_type, self.decls.structs, self.decls.sum_types)
-        if shared is not None:
-            holds = "" if shared == chan_type.element_type else f", which holds a {shared},"
-            raise SemanticError(
-                f"Can't send a {chan_type.element_type}{holds} on a channel: it would share memory with the sender "
-                f"-- what is sent can't hold a slice, dict, or pointer yet", value)
+        refuse_crossing(chan_type.element_type, self.decls.structs, self.decls.sum_types, "on a channel", value)
 
     def receive_type(self, chan_type: Type, node: Node) -> Type:
         """What receiving from a channel of `chan_type` gives: a sum, unnamed, of its element (or each of its

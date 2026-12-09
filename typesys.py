@@ -224,3 +224,76 @@ def leaf_type(t: Type) -> Type:
     while t.kind == TypeKind.ARRAY:
         t = t.element_type
     return t
+
+
+# ---- Crossing into another task
+
+# What crosses into another task (a spawn's arguments, a sent value) is copied, so that no two tasks share
+# an object they can change. Each type is one of four kinds at the crossing:
+# - plain: copied bit for bit (numbers, bools, enums, `none`, `str`, whose bytes never change, and structs,
+#   arrays, and sums of those);
+# - deep: copied with every slice (its window), dict, and pointer's target in it (runtime/deep_copy.c);
+# - shared: a channel, which both tasks are meant to have;
+# - refused: a task or group (which never leaves its block), or a pointer to a plain value.
+
+PLAIN, DEEP, SHARED = 'plain', 'deep', 'shared'
+
+# What a pointer may point to and still cross (copied as its target's type has it).
+_COPIED_TARGETS = (TypeKind.STRUCT, TypeKind.ARRAY, TypeKind.SUM, TypeKind.SLICE, TypeKind.DICT, TypeKind.STR,
+                   TypeKind.CHAN)
+
+
+class Refused(Exception):
+    """A part of a type that can't cross: where it is in the type (a path such as `jobs[].out`, '' for the
+    whole), its type, and why."""
+
+    def __init__(self, path: str, part: Type, why: str):
+        super().__init__(path, part, why)
+        self.path, self.part, self.why = path, part, why
+
+
+def crossing_kind(t: Type, structs: dict, sum_types: dict) -> str:
+    """PLAIN, DEEP, or SHARED, for a value of `t` crossing into another task; raises Refused."""
+    return _kind(t, structs, sum_types, '', {})
+
+
+def _kind(t: Type, structs: dict, sum_types: dict, path: str, seen: dict) -> str:
+    if t.kind in SCOPE_KINDS:
+        raise Refused(path, t, f"a {t.kind.name.lower()}, which never leaves its block")
+    if t.kind == TypeKind.CHAN:
+        return SHARED
+    if t.kind == TypeKind.POINTER:
+        if t.element_type.kind not in _COPIED_TARGETS:
+            raise Refused(path, t, "a pointer to a plain value, which isn't copied to another task -- send the "
+                                   "value itself")
+        _kind(t.element_type, structs, sum_types, path + '*', seen)
+        return DEEP
+    if t.kind == TypeKind.SLICE:
+        _kind(t.element_type, structs, sum_types, path + '[]', seen)
+        return DEEP
+    if t.kind == TypeKind.DICT:
+        _kind(t.element_type, structs, sum_types, path + '[]', seen)
+        return DEEP
+    parts = []
+    if t.kind == TypeKind.ARRAY:
+        parts = [(path + '[]', t.element_type)]
+    elif t.kind == TypeKind.STRUCT:
+        if t.struct_name in seen:  # (a type holding itself, through a pointer or a slice: as found so far)
+            return seen[t.struct_name]
+        seen[t.struct_name] = PLAIN
+        parts = [(f"{path}.{name}" if path else name, field) for name, field in structs[t.struct_name].fields.items()]
+    elif t.kind == TypeKind.SUM:
+        parts = [(path, variant) for variant in sum_types[t.sum_type_name].variants]
+    kinds = {_kind(part, structs, sum_types, where, seen) for where, part in parts}
+    result = DEEP if DEEP in kinds else PLAIN
+    if t.kind == TypeKind.STRUCT:
+        seen[t.struct_name] = result
+    return result
+
+
+def crosses_deep(t: Type, structs: dict, sum_types: dict) -> Optional[bool]:
+    """Whether a value of `t` crosses as a deep copy (None if it can't cross at all)."""
+    try:
+        return crossing_kind(t, structs, sum_types) == DEEP
+    except Refused:
+        return None

@@ -235,12 +235,16 @@ def test_a_cancelled_task_s_result_is_its_zero_value():
         "    return chan[int](3)\n"
         "def dict[str]int table(chan[int] c):\n"
         "    return dict[str]int{'a': stuck(c)}\n"
+        "type Either is Pair | str\n"
+        "def Either either(chan[int] c):\n"         # (no `none`: its first variant's zero value)
+        "    return 'got ' + text(c)\n"
         "def int main():\n"
         "    chan[int] c\n"
         "    task[Pair] p = spawn pair(c)\n"
         "    task[str] s = spawn text(c)\n"
         "    task[chan[int]] k = spawn channel(c)\n"
         "    task[dict[str]int] d = spawn table(c)\n"
+        "    task[Either] e = spawn either(c)\n"
         "    task[dict[str]int] unstarted = spawn table(c)\n"
         "    cancel(unstarted)\n"                      # (before it ever runs)
         "    settle()\n"
@@ -248,7 +252,9 @@ def test_a_cancelled_task_s_result_is_its_zero_value():
         "    cancel(s)\n"
         "    cancel(k)\n"
         "    cancel(d)\n"
+        "    cancel(e)\n"
         "    print(wait(p))\n"
+        "    print(wait(e))\n"
         "    print(len(wait(s)))\n"
         "    chan[int] got = wait(k)\n"
         "    close(got)\n"                             # a channel of its own, not none
@@ -260,7 +266,8 @@ def test_a_cancelled_task_s_result_is_its_zero_value():
         "    other['c'] = 3\n"
         "    print(other)\n"
         "    return 0\n",
-        _lines("Pair(a: 0, b: '')", "0", "chan[int]", "dict[str]int{'b': 2}", "dict[str]int{'c': 3}"))
+        _lines("Pair(a: 0, b: '')", "Pair(a: 0, b: '')", "0", "chan[int]", "dict[str]int{'b': 2}",
+               "dict[str]int{'c': 3}"))
 
 
 @GCC_SKIP

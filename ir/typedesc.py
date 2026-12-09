@@ -1,7 +1,10 @@
-"""Type descriptors: static data describing a type, which the runtime's printer (runtime/format.c) walks."""
+"""Type descriptors: static data describing a type, which the runtime's printer (runtime/format.c) and its
+deep copy (runtime/deep_copy.c) walk. The first word is the kind's tag, with flags above it: whether a
+value holds a slice, dict, or pointer that a copy follows (DEEP), and whether it may hold a pointer at all
+(HOLDS: how its copy is allocated)."""
 
 from ir.errors import IRError
-from typesys import Type, TypeKind, field_offsets, type_byte_width
+from typesys import Type, TypeKind, field_offsets, holds_pointers, type_byte_width
 
 # Kind tags; the source of truth for runtime/generate_typedesc_header.py.
 _TYPEDESC_INT = 0
@@ -20,6 +23,27 @@ _TYPEDESC_NONE = 13  # a sum type's `none` variant
 _TYPEDESC_ENUM = 14
 _TYPEDESC_CLOSED = 15  # what a receive gives once its channel is closed
 _TYPEDESC_CHAN = 16  # printed as its type
+_TYPEDESC_MASK = 0xff  # (of the first word: the tag, below the flags)
+_TYPEDESC_DEEP = 0x100
+_TYPEDESC_HOLDS = 0x200
+
+_DESCRIBED = {TypeKind.INT, TypeKind.INT8, TypeKind.UINT8, TypeKind.INT32, TypeKind.BOOL, TypeKind.STR,
+              TypeKind.ARRAY, TypeKind.SLICE, TypeKind.STRUCT, TypeKind.SUM, TypeKind.NONE, TypeKind.CLOSED,
+              TypeKind.CHAN, TypeKind.ENUM, TypeKind.POINTER, TypeKind.DICT}
+
+
+def _deep(t: Type, structs: dict, sums: dict, seen: set) -> bool:
+    """Whether a value of `t` holds a slice, a dict, or a pointer: what a deep copy follows."""
+    if t.kind in (TypeKind.SLICE, TypeKind.DICT, TypeKind.POINTER):
+        return True
+    if t.kind == TypeKind.ARRAY:
+        return _deep(t.element_type, structs, sums, seen)
+    if t.kind == TypeKind.STRUCT and t.struct_name not in seen:
+        seen.add(t.struct_name)
+        return any(_deep(f, structs, sums, seen) for f in structs[t.struct_name].fields.values())
+    if t.kind == TypeKind.SUM:
+        return any(_deep(v, structs, sums, seen) for v in sums[t.sum_type_name].variants)
+    return False
 
 
 def type_descriptor(ir_program, t: Type, in_progress: dict = None) -> str:
@@ -84,14 +108,18 @@ def type_descriptor(ir_program, t: Type, in_progress: dict = None) -> str:
             member_label = ids.new_label("typedesc_member")
             ir_program.string_literals.append((member_label, member))
             words.append(member_label)
-    elif t.kind == TypeKind.POINTER:  # printed as an address
-        words = [_TYPEDESC_POINTER]
+    elif t.kind == TypeKind.POINTER:  # [tag, target descriptor (0: none), target width]; printed as an address
+        target = t.element_type
+        described = target.kind in _DESCRIBED
+        words = [_TYPEDESC_POINTER, type_descriptor(ir_program, target, in_progress) if described else 0,
+                 width(target) if described else 0]
     elif t.kind == TypeKind.DICT:  # [tag, name, key descriptor, key width, value descriptor, value width]
         # (Where a bucket holds the key and the value is in the dict's own header.)
         words = [_TYPEDESC_DICT, name(), type_descriptor(ir_program, t.key_type, in_progress), width(t.key_type),
                  type_descriptor(ir_program, t.element_type, in_progress), width(t.element_type)]
     else:
         raise IRError(f"No type descriptor rule for: {t}")
+    words[0] |= (_TYPEDESC_DEEP * _deep(t, structs, sums, set())) | (_TYPEDESC_HOLDS * holds_pointers(t, structs, sums))
     ir_program.type_descriptors.append((label, words))
     cache[t] = label
     return label

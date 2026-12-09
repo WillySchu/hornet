@@ -34,11 +34,9 @@ def _main(*lines: str) -> str:
 
 @pytest.mark.parametrize("statement,message", [
     ("chan[int] c\n    send(c, 'one')", "Argument 2 to 'send' should be int, got str"),
-    # What is sent can't share memory with the sender.
-    ("chan[[]int] c\n    send(c, [1])", r"Can't send a \[\]int on a channel: it would share memory with the sender -- "
-                                       r"what is sent can't hold a slice, dict, or pointer yet"),
-    ("chan[Holder] c\n    send(c, Holder([1]))", r"Can't send a Holder, which holds a \[\]int, on a channel"),
-    ("chan[*int] c\n    int n = 1\n    send(c, &n)", r"Can't send a \*int on a channel"),
+    # What is sent is copied, and some things can't be (tests/test_send_rule.py).
+    ("chan[*int] c\n    int n = 1\n    send(c, &n)", r"Can't send a \*int on a channel: it is a pointer to a plain "
+                                                   r"value"),
     # What is received is its own sum, with `closed`.
     ("chan[Next] c\n    print(recv(c))", r"Receiving from a chan\[Next\] would give `closed` both as a value and as "
                                         r"the channel's being closed -- send a sum without `closed`"),

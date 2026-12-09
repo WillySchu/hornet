@@ -1,0 +1,24 @@
+# A slice of 1,000 structs sent to another task 10,000 times: each time copied, for the receiver to have as
+# its own, while the sender changes its own.
+type Reading struct:
+    int at
+    int value
+    str place
+
+def int total(chan[[]Reading] readings):
+    int sum = 0
+    for batch in readings:
+        sum += batch[len(batch) - 1].value
+    return sum
+
+def int main():
+    []Reading batch
+    for int i = 0; i < 1000; i += 1:
+        batch = append(batch, Reading(i, i * 3, 'here'))
+    chan[[]Reading] readings = chan[[]Reading](4)
+    task[int] t = spawn total(readings)
+    for int i = 0; i < 10000; i += 1:
+        batch[999].value = i
+        send(readings, batch)
+    close(readings)
+    return wait(t) % 256

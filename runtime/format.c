@@ -2,7 +2,7 @@
 #include "internal.h"
 
 void hornet__stringify(void *value_addr, const unsigned char *type_desc, int quote_strings, struct hornet_buf *buf) {
-    switch ((int)read_desc_word(type_desc, 0)) {
+    switch ((int)(read_desc_word(type_desc, 0) & HORNET_TYPEDESC_MASK)) {
         case HORNET_TYPEDESC_INT: {
             int64_t value = read_i64(value_addr);
             char digits[32];
