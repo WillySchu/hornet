@@ -68,15 +68,17 @@ def program_prefix(target: Target) -> list:
 def run_binary(target: Target, argv: list, **kwargs) -> subprocess.CompletedProcess:
     """Run a binary built for `target`: under qemu-user if it's a foreign architecture, under Wine
     if it's for Windows. The result compares equal across targets: qemu's own report of a fatal
-    signal is dropped from stderr, and a Windows panic is reported as the SIGABRT it is elsewhere."""
+    signal is dropped from stderr, as is Wine's of a thread of the program's (the timer's) caught in a call
+    to it as the program exits; and a Windows panic is reported as the SIGABRT it is elsewhere."""
     prefix = program_prefix(target)
     result = subprocess.run(prefix + [str(a) for a in argv], **kwargs)
+    noise = ('qemu: uncaught target signal', 'wine client error:')
     if prefix and isinstance(result.stderr, str):
         result.stderr = ''.join(line for line in result.stderr.splitlines(keepends=True)
-                                if not line.startswith('qemu: uncaught target signal'))
+                                if not line.startswith(noise))
     elif prefix and isinstance(result.stderr, bytes):
         result.stderr = b''.join(line for line in result.stderr.splitlines(keepends=True)
-                                 if not line.startswith(b'qemu: uncaught target signal'))
+                                 if not line.startswith(tuple(n.encode() for n in noise)))
     if (
             target.os == 'windows'
             and result.returncode == WINDOWS_ABORT_EXIT_CODE

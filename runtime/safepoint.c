@@ -11,7 +11,9 @@
 // more, ending at each safepoint as a coin falls.
 //
 // HORNET_SAFEPOINT_STRESS=N keeps the flag set, so that every check calls in, and collects at every Nth:
-// to show a register the stub doesn't keep, or one the collector doesn't find.
+// to show a register the stub doesn't keep, or one the collector doesn't find. HORNET_SIGNAL_STORM=N (POSIX)
+// interrupts the program's threads every N microseconds with a signal that does nothing, so that every
+// system call that can be is interrupted (EINTR) now and then: each must go on as if it hadn't been.
 #include "internal.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -25,9 +27,16 @@
 _Alignas(64) _Atomic uint8_t hornet_preempt;
 _Atomic uint8_t hornet_cancelled;
 _Atomic uint64_t hornet__switches;
+_Atomic uint8_t hornet__look_due;
 static int64_t hornet_stress_every, hornet_stress_count;
 static int64_t hornet_turn_left;  // (under a seed: safepoints to go in this turn)
 static uint64_t hornet_turn_switches;  // (and the switches when it began)
+
+#ifndef _WIN32
+static void hornet_ignore(int signal) {
+    (void)signal;
+}
+#endif
 
 __attribute__((constructor)) static void hornet_safepoint_settings(void) {
     const char *stress = getenv("HORNET_SAFEPOINT_STRESS");
@@ -35,6 +44,19 @@ __attribute__((constructor)) static void hornet_safepoint_settings(void) {
     if (hornet_stress_every > 0) {
         atomic_store_explicit(&hornet_preempt, 1, memory_order_relaxed);
     }
+#ifndef _WIN32
+    const char *storm = getenv("HORNET_SIGNAL_STORM");
+    long every = storm != NULL ? strtol(storm, NULL, 10) : 0;
+    if (every > 0) {
+        struct sigaction action;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = hornet_ignore;  // (no SA_RESTART: calls are interrupted)
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGALRM, &action, NULL);
+        struct itimerval interval = {{every / 1000000, every % 1000000}, {every / 1000000, every % 1000000}};
+        setitimer(ITIMER_REAL, &interval, NULL);
+    }
+#endif
 }
 
 void hornet__safepoint(void);
@@ -54,6 +76,7 @@ void hornet__safepoint(void) {
     }
     if (hornet__sched_mode == 2) {
         if (hornet__random() % 2 == 0) {
+            atomic_store_explicit(&hornet__look_due, 1, memory_order_relaxed);
             hornet__yield();
         }
         return;
@@ -64,6 +87,7 @@ void hornet__safepoint(void) {
         hornet_turn_left = 512 + (int64_t)(hornet__random() % 1024);
     }
     if (--hornet_turn_left == 0) {
+        atomic_store_explicit(&hornet__look_due, 1, memory_order_relaxed);
         hornet__yield();
     }
 }
@@ -73,6 +97,7 @@ void hornet__safepoint(void) {
 #define HORNET_TURN_MS 10
 
 static void hornet_tick(uint64_t *seen) {
+    atomic_store_explicit(&hornet__look_due, 1, memory_order_relaxed);
     uint64_t now = atomic_load_explicit(&hornet__switches, memory_order_relaxed);
     if (now == *seen) {
         atomic_store_explicit(&hornet_preempt, 1, memory_order_relaxed);

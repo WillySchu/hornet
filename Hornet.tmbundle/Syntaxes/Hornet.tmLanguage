@@ -241,7 +241,7 @@
 			<array>
 				<dict>
 					<key>begin</key>
-					<string>\b(extern|intrinsic)\b</string>
+					<string>\b(blocking\s+extern|extern|intrinsic)\b</string>
 					<key>beginCaptures</key>
 					<dict>
 						<key>1</key>

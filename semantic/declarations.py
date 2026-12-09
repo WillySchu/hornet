@@ -21,7 +21,7 @@ from semantic.constants import ConstEvaluator
 from semantic.errors import SemanticError
 from semantic.facts import Facts
 from semantic.type_resolution import TypeResolver, refuse_held_scope_type, type_from_name
-from typesys import EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
+from typesys import INTEGER_TYPES, EnumInfo, StructInfo, SumTypeInfo, Type, TypeKind
 
 
 @dataclasses.dataclass
@@ -37,6 +37,7 @@ class Declarations:
     variadic: set = dataclasses.field(default_factory=set)  # functions, and (struct or enum, method), ending `T... xs`
     functions: Dict[str, tuple] = dataclasses.field(default_factory=dict)  # name -> (param types, return type)
     extern_names: set = dataclasses.field(default_factory=set)
+    blocking_externs: set = dataclasses.field(default_factory=set)  # those called on a helper thread, with tasks
     intrinsic_original_names: dict = dataclasses.field(default_factory=dict)  # mangled name -> the intrinsic's own
     # Every function to check and compile: the program's, and each method as one (see _method_function).
     all_functions: list = dataclasses.field(default_factory=list)
@@ -117,6 +118,7 @@ class DeclarationResolver:
 
         # 4.5. Externs share the function registry.
         decls.extern_names = {ext.name for ext in program.extern_functions}
+        decls.blocking_externs = {ext.name for ext in program.extern_functions if ext.blocking}
         for ext in program.extern_functions:
             self._enter(ext)
             self.check_extern_function_decl(ext)
@@ -578,7 +580,25 @@ class DeclarationResolver:
                 ext,
             )
 
+        if ext.blocking:
+            self._check_blocking(ext, param_types)
         self.decls.functions[ext.name] = (param_types, return_type)
+
+    def _check_blocking(self, ext: ExternFunctionDecl, param_types: list) -> None:
+        """A blocking extern runs on a helper thread, while the collector may run: what it is given is
+        plain, or points to what is (its memory kept while it runs), and fits in registers (six words)."""
+        if len(param_types) > 6:
+            raise SemanticError(f"Blocking extern '{shown(ext.name)}' takes {len(param_types)} parameters -- a "
+                                f"blocking extern takes at most 6", ext)
+        plain = (*INTEGER_TYPES, Type.BOOL)
+        for p, p_type in zip(ext.params, param_types):
+            if p_type in plain or p_type.kind == TypeKind.ENUM or (
+                    p_type.kind == TypeKind.POINTER and (p_type.element_type in plain
+                                                         or p_type.element_type.kind == TypeKind.ENUM)):
+                continue
+            raise SemanticError(
+                f"Blocking extern '{shown(ext.name)}''s parameter '{p.name}' is a {p_type} -- a blocking extern "
+                f"runs while the collector may, so it takes plain values and pointers to them (as `*byte`)", p)
 
     def check_intrinsic_decl(self, ic: IntrinsicDecl) -> None:
         """Validate an intrinsic signature and register it."""

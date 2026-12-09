@@ -360,7 +360,8 @@ class StrFromRawParts(Expr):
 
 @dataclass(frozen=True)
 class Call(Expr):
-    """A call of a Hornet function (`kind` 'function') or an extern."""
+    """A call of a Hornet function (`kind` 'function'), an extern ('extern'), or a blocking extern ('blocking':
+    on a helper thread, with tasks)."""
     name: str
     kind: str
     args: tuple

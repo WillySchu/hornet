@@ -1,9 +1,9 @@
 # serve [DIRECTORY [PORT]]: serve the files under DIRECTORY (default '.') on 127.0.0.1:PORT (default
 # 8000; 0 for any free port), logging each request to standard output. A path ending in '/' is its
-# index.html, and a directory's path without one is sent to it.
+# index.html, and a directory's path without one is sent to it. Each connection is a task of its own.
 from 'std:errors' import Error, IntResult, StrResult
 from 'std:fmt' import int_to_str, parse_int
-from 'std:http' import listen, Header, Request, RequestResult, Response, ServerResult
+from 'std:http' import listen, respond, Header, Incoming, IncomingResult, Request, RequestResult, Response, ServerResult
 from 'std:os' import exists, get_args, read_file, write_stderr
 from 'std:strings' import ends_with, index_of_byte, lower, split
 
@@ -96,11 +96,18 @@ def int main(int argc, *byte argv):
         _ = write_stderr('serve: ' + server.message + '\n')
         return 1
     print('serving ' + directory + ' on http://127.0.0.1:' + int_to_str(server.port()) + '/')
+    group handlers
     while true:
-        RequestResult r = server.next()
-        if r is Error:
-            _ = write_stderr('serve: ' + r.message + '\n')
+        IncomingResult incoming = server.accept()
+        if incoming is Error:
+            _ = write_stderr('serve: ' + incoming.message + '\n')
             return 1
-        Response response = answer(directory, r)
-        print(r.method + ' ' + r.target + ' ' + int_to_str(response.status))
-        _ = server.respond(r, response)
+        spawn handle(directory, incoming) in handlers
+
+def handle(str directory, Incoming incoming):
+    RequestResult r = incoming.read()
+    if r is Error:
+        return
+    Response response = answer(directory, r)
+    print(r.method + ' ' + r.target + ' ' + int_to_str(response.status))
+    _ = respond(r, response)

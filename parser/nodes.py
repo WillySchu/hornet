@@ -446,10 +446,12 @@ class Function(Node):
 
 @dataclass
 class ExternFunctionDecl(Node):
-    """`extern [T] name(params)`: a linker symbol, never mangled."""
+    """`[blocking] extern [T] name(params)`: a linker symbol, never mangled. A blocking one may wait (on a
+    file, a lookup, ...): with tasks, it is called on a helper thread while its task waits."""
     name: str
     return_type: Optional[Union[str, ArrayTypeExpr, SliceTypeExpr]]
     params: List[Param] = field(default_factory=list)
+    blocking: bool = False
 
 
 @dataclass

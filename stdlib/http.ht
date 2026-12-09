@@ -378,18 +378,50 @@ type _Refusal struct:
 
 type _Received is Request | _Refusal | Error
 
-# Serves HTTP/1.1, a request at a time, each on a connection of its own:
+# A connection a server has accepted, its request not read yet: read in a task of its own, so that a slow
+# client keeps no other waiting.
+type Incoming struct:
+    Conn _conn
+    int _max_body
+
+    # Its request. An Error if its client closed, went quiet for the server's timeout_ms, or sent a request
+    # the server refuses (malformed or oversized: answered here, with 400, 413, 414, 431, 501, or 505).
+    def RequestResult read(i):
+        _Reader reader = _Reader(i._conn, [], 0, false, 'request', _MAX_REQUEST_HEAD, false, false)
+        _Received got = _read_request(&reader, i._max_body)
+        match got as g:
+            is Request:
+                return g
+            is _Refusal:
+                []Header headers = [Header('Content-Type', 'text/plain')]
+                StrResult text = _response_text(Response(g.status, '', headers, g.message + '\n'), false)
+                if text is str:
+                    _ = i._conn.write(text)
+                i._conn.finish()
+                return Error(format('refused ({}): {}', g.status, g.message))
+            is Error:  # it closed, went quiet, or failed
+                i._conn.finish()
+                return g
+
+type IncomingResult is Incoming | Error
+
+# Serves HTTP/1.1, each request on a connection of its own, answered by `respond`. Each in a task of its
+# own, read there too:
 #
 #   ServerResult s = listen('127.0.0.1', 8080)
 #   ...
+#   group handlers
 #   while true:
-#       RequestResult r = s.next()
-#       if r is Request:
-#           _ = s.respond(r, Response(200, '', [Header('Content-Type', 'text/plain')], 'hello\n'))
+#       IncomingResult incoming = s.accept()
+#       if incoming is Incoming:
+#           spawn handle(incoming) in handlers
 #
-# A malformed or oversized request is answered (400, 413, 414, 431, 501, 505) and passed over, as is
-# one whose client goes quiet for timeout_ms or closes. While a request is read or answered, other
-# clients wait.
+#   def handle(Incoming incoming):
+#       RequestResult r = incoming.read()
+#       if r is Request:
+#           _ = respond(r, Response(200, '', [Header('Content-Type', 'text/plain')], 'hello\n'))
+#
+# Or a request at a time, with `next`, while other clients wait.
 type Server struct:
     Listener _listener
     int timeout_ms  # bounds each read and write of a connection (0: no bound)
@@ -399,44 +431,43 @@ type Server struct:
     def int port(s):
         return s._listener.port()
 
-    # The next request, waiting for one. An Error only if no connection could be accepted.
+    # The next connection, waiting for one; its request is read with Incoming.read. An Error only if no
+    # connection could be accepted.
+    def IncomingResult accept(s):
+        ConnResult conn = s._listener.accept(s.timeout_ms)
+        if conn is Error:
+            return conn
+        return Incoming(conn, s.max_body)
+
+    # The next request, waiting for one, read here: a connection whose request is refused, or whose client
+    # closes or goes quiet, is passed over. An Error only if no connection could be accepted.
     def RequestResult next(s):
         while true:
-            ConnResult conn = s._listener.accept(s.timeout_ms)
-            if conn is Error:
-                return conn
-            _Reader reader = _Reader(conn, [], 0, false, 'request', _MAX_REQUEST_HEAD, false, false)
-            _Received got = _read_request(&reader, s.max_body)
-            match got as g:
-                is Request:
-                    return g
-                is _Refusal:
-                    []Header headers = [Header('Content-Type', 'text/plain')]
-                    StrResult text = _response_text(Response(g.status, '', headers, g.message + '\n'), false)
-                    if text is str:
-                        _ = conn.write(text)
-                    conn.finish()
-                is Error:  # it closed, went quiet, or failed
-                    conn.finish()
-
-    # Answer `request` with `response`, and close its connection. Date, Connection, and Content-Length
-    # are written here (any in response.headers are left out); a reason of '' is the status's usual
-    # one. A response to HEAD has its Content-Length but no body.
-    def NoneResult respond(s, Request request, Response response):
-        StrResult text = _response_text(response, request.method == 'HEAD')
-        if text is Error:
-            request._conn.finish()
-            return text
-        IntResult sent = request._conn.write(text)
-        request._conn.finish()
-        if sent is Error:
-            return sent
-        return none
+            IncomingResult incoming = s.accept()
+            if incoming is Error:
+                return incoming
+            RequestResult r = incoming.read()
+            if r is Request:
+                return r
 
     def close(s):
         s._listener.close()
 
 type ServerResult is Server | Error
+
+# Answer `request` with `response`, and close its connection. Date, Connection, and Content-Length are
+# written here (any in response.headers are left out); a reason of '' is the status's usual one. A
+# response to HEAD has its Content-Length but no body.
+def NoneResult respond(Request request, Response response):
+    StrResult text = _response_text(response, request.method == 'HEAD')
+    if text is Error:
+        request._conn.finish()
+        return text
+    IntResult sent = request._conn.write(text)
+    request._conn.finish()
+    if sent is Error:
+        return sent
+    return none
 
 # Serve on `port` of `host` (an address or a name; '' for all of this machine's). Port 0 asks the
 # system for a free one (Server.port).

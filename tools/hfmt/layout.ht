@@ -110,7 +110,7 @@ type State struct:
     bool closed_type_bracket  # prev is ']' closing a type bracket
     int count  # tokens so far in the statement
     bool type_decl  # the statement starts with 'type'
-    bool decl_header  # the statement starts with 'def', 'extern', or 'intrinsic'
+    bool decl_header  # the statement starts with 'def', 'extern', 'blocking', or 'intrinsic'
     bool chain_decl  # the current chain of type brackets started where only a type can be (a declaration)
 
     def reset(*s):
@@ -261,7 +261,8 @@ def _advance(*State s, Token cur, bool cur_unary):
     s.count += 1
     if s.count == 1:
         s.decl_header = (
-            cur.kind == TokenKind.Keyword and (cur.text == 'def' or cur.text == 'extern' or cur.text == 'intrinsic')
+            cur.kind == TokenKind.Keyword
+            and (cur.text == 'def' or cur.text == 'extern' or cur.text == 'blocking' or cur.text == 'intrinsic')
         )
         s.type_decl = cur.kind == TokenKind.Keyword and cur.text == 'type'
     elif s.count == 2 and s.type_decl:

@@ -1,6 +1,8 @@
-# Time: the system's clock, and one that only goes forward.
+# Time: the system's clock, one that only goes forward, and waiting.
 extern int hornet_time_ms()
 extern int hornet_monotonic_ms()
+extern hornet_sleep(int ms)
+extern hornet_after(chan[none] c, int ms)
 
 # A moment in UTC, broken down.
 type DateTime struct:
@@ -20,6 +22,17 @@ def int now_ms():
 # Milliseconds since some fixed time, never going back: for how long something takes.
 def int monotonic_ms():
     return hornet_monotonic_ms()
+
+# Wait `ms` milliseconds: the task does, and the others go on. (0 or less: the others ready go first.)
+def sleep(int ms):
+    hornet_sleep(ms)
+
+# A channel that, `ms` milliseconds from now, gets `none` and is closed: a timeout for a select, as in
+# `recv(after(500))`.
+def chan[none] after(int ms):
+    chan[none] c = chan[none](1)
+    hornet_after(c, ms)
+    return c
 
 # a / b, rounded down rather than toward zero (b positive).
 def int _floor_div(int a, int b):

@@ -27,7 +27,7 @@ syn keyword hornetType int int8 uint8 int32 int64 byte bool str dict task group 
 syn keyword hornetKeyword def return
 syn keyword hornetStructure type struct enum
 syn keyword hornetInclude import from as
-syn keyword hornetStorageClass extern intrinsic const
+syn keyword hornetStorageClass extern intrinsic blocking const
 
 " Control flow
 syn keyword hornetConditional if elif else match is

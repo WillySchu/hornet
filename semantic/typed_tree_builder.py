@@ -33,6 +33,7 @@ class TypedTreeBuilder:
         self.functions = decls.functions
         self.intrinsics = decls.intrinsic_original_names  # name -> the intrinsic's own name
         self.externs = decls.extern_names
+        self.blocking = decls.blocking_externs
         self.return_type = None
         self.entries = []  # the functions spawned tasks start in, made as their spawns are met
 
@@ -463,7 +464,8 @@ class TypedTreeBuilder:
             intrinsic = {'_raw_ptr': typed.StrRawPtr, '_raw_len': typed.StrRawLen,
                          '_from_raw_parts': typed.StrFromRawParts}[self.intrinsics[name]]
             return intrinsic(return_type, *converted)
-        return typed.Call(return_type, name, 'extern' if name in self.externs else 'function', converted)
+        kind = 'blocking' if name in self.blocking else 'extern' if name in self.externs else 'function'
+        return typed.Call(return_type, name, kind, converted)
 
     def binary(self, e: syntax.Binary) -> typed.Expr:
         if e.nid in self.facts.enum_ins:

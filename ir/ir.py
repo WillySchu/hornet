@@ -263,4 +263,5 @@ class IRProgram:
     ids: object = None
     spawns: bool = False  # whether `main` can reach a spawn: if so, tasks are cancelled and preempted
     own: frozenset = frozenset()  # the link names of the program's own functions
+    blocking_calls: dict = field(default_factory=dict)  # blocking extern called -> (its parameters' types, result)
     _empty_str_label: object = None

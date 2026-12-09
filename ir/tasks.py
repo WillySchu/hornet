@@ -13,11 +13,32 @@ from dataclasses import fields
 
 import typed_ast as typed
 from ir.cfg import build_blocks
-from ir.ir import IRBranch, IRCall, IRFlag, IRJump, IRLabel, IRProgram
+from ir.ir import IRBranch, IRCall, IRFlag, IRFunction, IRJump, IRLabel, IRProgram, IRReturn
+from typesys import Type
 
 # The runtime's routines that may switch to another task.
 PARKING_ROUTINES = frozenset({
-    'hornet_join', 'hornet_group_join', 'hornet_group_wait', 'hornet_send', 'hornet_recv', 'hornet_select'})
+    'hornet_join', 'hornet_group_join', 'hornet_group_wait', 'hornet_send', 'hornet_recv', 'hornet_select',
+    'hornet_sleep', 'hornet_blocking_call', 'hornet_tcp_connect', 'hornet_tcp_listen', 'hornet_tcp_accept',
+    'hornet_tcp_read', 'hornet_tcp_write', 'hornet_tcp_finish'})
+
+
+def blocking_wrapper(name: str) -> str:
+    """The function through which the runtime calls the blocking extern `name` (an extern's own address isn't
+    to be had the same way everywhere: one in a shared library is reached through a table). Named as the
+    extern, in a stack overflow's report ('blocking' is a keyword: no module has the name)."""
+    return f"blocking${name}"
+
+
+def add_blocking_wrappers(ir_program: IRProgram) -> None:
+    """For each blocking extern called, a function of the program's taking its arguments and calling it."""
+    for name, (param_types, result_type) in sorted(ir_program.blocking_calls.items()):
+        fn = IRFunction(name=blocking_wrapper(name))
+        fn.params = [ir_program.ids.new_temp(t) for t in param_types]
+        result = None if result_type in (Type.VOID, Type.NEVER) else ir_program.ids.new_temp(result_type)
+        fn.return_type = Type.VOID if result is None else result_type
+        fn.body = [IRCall(dst=result, name=name, args=list(fn.params)), IRReturn(value=result)]
+        ir_program.functions.append(fn)
 
 
 def is_spawn_entry(name: str) -> bool:

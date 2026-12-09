@@ -20,11 +20,13 @@ pytestmark = GCC_SKIP
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "serve.ht"
 
-# MAX_BODY TIMEOUT_MS: print the port, then answer until /stop. What respond refuses is printed.
+# MAX_BODY TIMEOUT_MS: print the port, then answer until /stop, each connection in a task of its own. What
+# respond refuses is printed.
 SERVER = """\
 from 'std:errors' import Error, NoneResult, must_int
 from 'std:fmt' import parse_int
-from 'std:http' import listen, parse_query, Header, Request, RequestResult, Response, ServerResult
+from 'std:http' import listen, parse_query, respond, Header, Incoming, IncomingResult, Request, RequestResult, \
+    Response, Server, ServerResult
 from 'std:os' import get_args
 
 def Response answer(Request r):
@@ -53,19 +55,27 @@ def int main(int argc, *byte argv):
     s.max_body = must_int(parse_int(args[1]))
     s.timeout_ms = must_int(parse_int(args[2]))
     print(s.port())
+    group handlers
     while true:
-        RequestResult r = s.next()
-        if r is Error:
-            print(r.message)
+        IncomingResult incoming = s.accept()
+        if incoming is Error:
+            if incoming.message == 'could not accept a connection: closed':  # (by /stop's task)
+                return 0
+            print(incoming.message)
             return 1
-        _ = r.body
-        if r.path == '/stop':
-            _ = s.respond(r, Response(200, '', [], 'bye\\n'))
-            s.close()
-            return 0
-        NoneResult sent = s.respond(r, answer(r))
-        if sent is Error:
-            print('respond: ' + sent.message)
+        spawn handle(s, incoming) in handlers
+
+def handle(Server s, Incoming incoming):
+    RequestResult r = incoming.read()
+    if r is Error:
+        return
+    if r.path == '/stop':
+        _ = respond(r, Response(200, '', [], 'bye\\n'))
+        s.close()
+        return
+    NoneResult sent = respond(r, answer(r))
+    if sent is Error:
+        print('respond: ' + sent.message)
 """
 
 # PORT: what get and post of std:http make of the server's answers.
@@ -392,11 +402,11 @@ def test_the_serve_example(tmp_path):
 # Each request answered by a task of its own, which is given the request (copied: its own) and the server.
 SPAWNING = """\
 from 'std:errors' import Error
-from 'std:http' import listen, Header, Request, RequestResult, Response, Server, ServerResult
+from 'std:http' import listen, respond, Header, Request, RequestResult, Response, Server, ServerResult
 
 def handle(Server s, Request r):
     r.headers = append(r.headers, Header('X-Added', 'by the task'))
-    _ = s.respond(r, Response(200, '', [], format('{} headers\\n', len(r.headers))))
+    _ = respond(r, Response(200, '', [], format('{} headers\\n', len(r.headers))))
 
 def int main():
     ServerResult s = listen('127.0.0.1', 0)
@@ -408,7 +418,7 @@ def int main():
         if r is Error:
             return 1
         if r.path == '/stop':
-            _ = s.respond(r, Response(200, '', [], 'bye\\n'))
+            _ = respond(r, Response(200, '', [], 'bye\\n'))
             s.close()
             return 0
         spawn handle(s, r)  # (waited for at the end of the turn round the loop)

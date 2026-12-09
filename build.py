@@ -21,7 +21,8 @@ RUNTIME_DIR = REPO_ROOT / "runtime"
 RUNTIME_FILES = (
     "start.c", "stack.c", "stack_posix.c", "stack_windows.c", "memory.c", "heap.c", "panic.c", "format.c", "slice.c",
     "dict.c", "io.c", "fs.c", "net.c", "system.c", "process_posix.c", "process_windows.c", "safepoint.c", "task.c",
-    "chan.c", "deep_copy.c", "switch_posix.c", "switch_windows.c",
+    "chan.c", "deep_copy.c", "events.c", "pool.c", "poll_posix.c", "poll_windows.c", "switch_posix.c",
+    "switch_windows.c",
 )
 # The runtime's file that every program links whole: what runs before main is in it, and nothing
 # calls into it, so the linker would leave it out if it were taken from the archive with the rest.

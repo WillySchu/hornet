@@ -53,7 +53,7 @@ def parse_program(p: TokenStream) -> Program:
                 sum_types.append(declaration)
             else:
                 type_aliases.append(declaration)
-        elif p.check(TokenType.EXTERN):
+        elif p.check(TokenType.EXTERN) or p.check(TokenType.BLOCKING):
             extern_functions.append(parse_extern_function(p))
         elif p.check(TokenType.INTRINSIC):
             intrinsics.append(parse_intrinsic(p))
@@ -234,15 +234,17 @@ def parse_function(p: TokenStream) -> Function:
 
 
 def parse_extern_function(p: TokenStream) -> ExternFunctionDecl:
-    """`extern [T] name(params)`."""
-    start_tok = p.expect(TokenType.EXTERN, "Expected 'extern' to start an external function declaration")
+    """`[blocking] extern [T] name(params)`."""
+    blocking = p.match(TokenType.BLOCKING)
+    start_tok = p.expect(TokenType.EXTERN, "Expected 'extern' after 'blocking'" if blocking else
+                         "Expected 'extern' to start an external function declaration")
     return_type = type_exprs.parse_return_type(p)
     name_tok = p.expect(TokenType.IDENTIFIER, "Expected a function name")
     p.expect(TokenType.OPEN_PAREN, "Expected '(' after function name")
     params = _not_variadic(parse_params(p), 'An extern function')
     p.expect(TokenType.CLOSE_PAREN, "Expected ')' after parameter list")
     return ExternFunctionDecl(
-        name=name_tok.val, return_type=return_type, params=params,
+        name=name_tok.val, return_type=return_type, params=params, blocking=bool(blocking),
         line=start_tok.line, col=start_tok.col,
     )
 

@@ -8,7 +8,7 @@ from ir.id_allocator import IdAllocator
 from ir.ir import IRProgram
 from ir.division_checks import insert_division_checks
 from ir.null_checks import expand_null_checks
-from ir.tasks import drop_needless_checks, spawns
+from ir.tasks import add_blocking_wrappers, drop_needless_checks, spawns
 from ir.typed_builder import NotYetPorted, TypedFunctionBuilder, link_name
 from ir.verify import verify_program
 import typed_ast as typed
@@ -67,6 +67,7 @@ def build_ir_program(program: typed.Program, keep_unreachable: bool = False) -> 
         except NotYetPorted as e:
             raise IRError(f"No IR for {typed_fn.name}: {e}") from e
     drop_needless_checks(ir_program)
+    add_blocking_wrappers(ir_program)
     for ir_fn in ir_program.functions:
         expand_null_checks(ir_fn, ir_program)
         insert_division_checks(ir_fn, ir_program)

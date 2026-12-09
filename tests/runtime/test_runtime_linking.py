@@ -73,6 +73,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
     # macOS, not just when Hornet-generated code refers to them.
     names = [
         "hornet_argv_get",
+        "hornet_blocking_call",
         "hornet_bytes",
         "hornet_copy_items",
         "hornet_dict_contains_scalar_key",
@@ -85,6 +86,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_dict_lookup_str_key",
         "hornet_dict_set_scalar_key",
         "hornet_dict_set_str_key",
+        "hornet_after",
         "hornet_alloc",
         "hornet_alloc_atomic",
         "hornet_alloc_zeroed",
@@ -132,10 +134,12 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_select",
         "hornet_send",
         "hornet_slice_grow",
+        "hornet_sleep",
         "hornet_slice_grow_atomic",
         "hornet_spawn",
         "hornet_monotonic_ms",
         "hornet_system_error",
+        "hornet_take",
         "hornet_tcp_accept",
         "hornet_tcp_close",
         "hornet_tcp_connect",
@@ -144,6 +148,7 @@ def test_hornet_runtime_entry_points_are_the_only_external_symbols(target):
         "hornet_tcp_local_port",
         "hornet_tcp_read",
         "hornet_tcp_write",
+        "hornet_write_stream",
         "hornet_time_ms",
         "hornet_write_fd",
     ]

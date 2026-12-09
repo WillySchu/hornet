@@ -17,7 +17,7 @@ from ir.ir import (
     IRLabel, IRLoad, IRLocalAddress, IRMove, IRNullCheck, IRReturn, IRSliceBoundsCheck, IRStaticDataAddress, IRStore,
     IRUnOp, Temp,
 )
-from ir.tasks import PARKING_ROUTINES, is_spawn_entry
+from ir.tasks import PARKING_ROUTINES, blocking_wrapper, is_spawn_entry
 from ops import BinaryOp, UnaryOp
 from typesys import (
     DICT_HEADER_SIZE, DICT_HOLDS_POINTERS_FIELD, DICT_KEY_OFFSET_FIELD, DICT_STRIDE_FIELD, DICT_VALUE_OFFSET_FIELD,
@@ -1488,7 +1488,15 @@ class TypedFunctionBuilder:
             else:
                 raise NotYetPorted(f"argument of type {a.type}")
         result = self.temp(e.type) if _scalar(e.type) else None
-        ir.append(IRCall(dst=result, name=e.name if e.kind == 'extern' else link_name(e.name), args=args))
+        if e.kind == 'blocking' and self.ir_program.spawns:  # through ir/tasks.py's wrapper, on a helper thread
+            function = self.temp()
+            self.ir_program.blocking_calls[e.name] = ([a.type for a in e.args], e.type)
+            ir.append(IRFunctionAddress(dst=function, label=blocking_wrapper(e.name)))
+            padding = [IRConst(0, Type.INT64)] * (6 - len(args))  # (it takes six, whatever the extern does)
+            ir.append(IRCall(dst=result, name='hornet_blocking_call',
+                             args=[function, IRConst(len(args), Type.INT64)] + args + padding))
+        else:
+            ir.append(IRCall(dst=result, name=link_name(e.name) if e.kind == 'function' else e.name, args=args))
         if e.type == Type.NEVER:
             ir.append(self.never_returned(e))
         return ir, destination if composite_result else result

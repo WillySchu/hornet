@@ -90,6 +90,7 @@ class TokenType(Enum):
     FROM = auto()
     EXTERN = auto()
     INTRINSIC = auto()
+    BLOCKING = auto()
     DICT = auto()
     CONST = auto()
     NEVER = auto()
@@ -181,6 +182,7 @@ class Lexer:
             'from': TokenType.FROM,
             'extern': TokenType.EXTERN,
             'intrinsic': TokenType.INTRINSIC,
+            'blocking': TokenType.BLOCKING,
             'dict': TokenType.DICT,
             'const': TokenType.CONST,
             'never': TokenType.NEVER,

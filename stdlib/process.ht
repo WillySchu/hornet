@@ -4,7 +4,7 @@ from 'errors' import Error, StrResult
 from 'os' import hornet_close_fd, hornet_system_error, read_all_from_fd
 from 'strings' import Builder, index_of_byte
 
-extern int hornet_process_run(*byte args, int count, *int out_fd, *int err_fd, *int signal)
+blocking extern int hornet_process_run(*byte args, int count, *int out_fd, *int err_fd, *int signal)
 intrinsic *byte _raw_ptr(str s)
 
 # How a program ended, and what it wrote.

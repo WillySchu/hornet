@@ -66,7 +66,7 @@ static void hornet_add_live(struct hornet_task *task) {
         hornet_live = grown;
         hornet_live_capacity = capacity;
     }
-    task->live_index = hornet_live_count;
+    task->live_index = (int32_t)hornet_live_count;
     hornet_live[hornet_live_count++] = task;
 }
 
@@ -90,7 +90,7 @@ static void hornet_ready(struct hornet_task *task) {
 }
 
 // The task to run next, out of the queue: the first, or under HORNET_SCHED_STRESS any, at random.
-static struct hornet_task *hornet_take_ready(void) {
+static inline __attribute__((always_inline)) struct hornet_task *hornet_take_ready(void) {
     struct hornet_task *before = NULL, *next = hornet_ready_first;
     if (hornet__sched_mode == 2 && next != NULL) {
         for (uint64_t skip = hornet__random() % (uint64_t)hornet_ready_count; skip > 0; skip--) {
@@ -134,9 +134,11 @@ static void hornet_name_task(const struct hornet_task *task) {
 }
 
 // Nothing is ready, and so nothing ever will be: each task that isn't done, and what it waits for.
-static void hornet_all_blocked(void) {
-    static const char *const doing[] = {"", "sending", "receiving", "in the select"};
-    static const char *const channel[] = {"", " on the channel made at ", " from the channel made at ", ""};
+static __attribute__((noinline, cold)) void hornet_all_blocked(void) {
+    static const char *const doing[] = {"", "sending", "receiving", "in the select", "sleeping", "reading",
+                                        "writing", "accepting", "connecting", "calling"};
+    static const char *const channel[] = {"", " on the channel made at ", " from the channel made at ", "", "",
+                                          "", "", "", "", ""};
     fflush(stdout);
     fputs("panic: all tasks are blocked\n", stderr);
     for (int64_t i = 0; i < hornet_live_count; i++) {
@@ -151,7 +153,7 @@ static void hornet_all_blocked(void) {
             if (task->blocked_at[0] != '\0') {
                 fprintf(stderr, " at %s", task->blocked_at);
             }
-            const char *made = hornet__waiter_made(task->waiter);
+            const char *made = task->blocked <= HORNET_BLOCKED_SELECTING ? hornet__waiter_made(task->waiter) : NULL;
             if (made != NULL && made[0] != '\0') {
                 fprintf(stderr, "%s%s", channel[task->blocked], made);
             }
@@ -171,11 +173,27 @@ static inline __attribute__((always_inline)) void hornet_flag_running(void) {
     }
 }
 
-// The running task stops (it is parked, done, or yields): the task ready longest goes on.
+// The running task stops (it is parked, done, or yields): the task ready longest goes on. With none ready,
+// the thread waits for a socket, a timer, or a job to ready one; if none ever will, every task is blocked.
+// While tasks are ready, it looks for those each tick of the timer (or, without it, at each turn's end).
+static __attribute__((noinline)) struct hornet_task *hornet_wait_for_ready(void) {
+    struct hornet_task *next;
+    while ((next = hornet_take_ready()) == NULL) {
+        if (!hornet__wait_for_work()) {
+            hornet_all_blocked();
+        }
+    }
+    return next;
+}
+
 static void hornet_run_next(void) {
+    if (atomic_load_explicit(&hornet__look_due, memory_order_relaxed)) {
+        atomic_store_explicit(&hornet__look_due, 0, memory_order_relaxed);
+        hornet__look_for_work();
+    }
     struct hornet_task *next = hornet_take_ready();
     if (next == NULL) {
-        hornet_all_blocked();
+        next = hornet_wait_for_ready();
     }
     struct hornet_task *from = hornet_running;
     hornet_running = next;
@@ -205,6 +223,30 @@ static void hornet_start_tasks(void) {
     } else {
         atomic_store_explicit(&hornet_preempt, 1, memory_order_relaxed);  // (every safepoint decides)
     }
+    hornet__poller_start();
+}
+
+int hornet__tasks_started(void) {
+    return hornet_running != NULL;
+}
+
+char *hornet__error_buffer(void) {
+    static _Thread_local char helper_error[HORNET_ERROR_SIZE];
+    static char main_error[HORNET_ERROR_SIZE];
+    if (hornet__on_helper) {
+        return helper_error;
+    }
+    struct hornet_task *task = hornet_running;
+    if (task == NULL || task == hornet_main) {
+        return main_error;
+    }
+    if (task->error == NULL) {
+        task->error = calloc(1, HORNET_ERROR_SIZE);
+        if (task->error == NULL) {
+            hornet__out_of_memory(1, HORNET_ERROR_SIZE);
+        }
+    }
+    return task->error;
 }
 
 static void hornet_group_add(struct hornet_group *group, struct hornet_task *task) {
@@ -218,7 +260,7 @@ static void hornet_group_add(struct hornet_group *group, struct hornet_task *tas
         group->capacity = capacity;
     }
     task->group = group;
-    task->group_index = group->count;
+    task->group_index = (int32_t)group->count;
     group->tasks[group->count++] = task;
 }
 
@@ -234,7 +276,7 @@ struct hornet_task *hornet__running_task(void) {
     return hornet_running;
 }
 
-void hornet__park(int blocked, const char *at, struct hornet_waiter *waiter) {
+void hornet__park(int blocked, const char *at, void *waiter) {
     struct hornet_task *self = hornet__running_task();
     self->blocked = (uint8_t)blocked;
     self->blocked_at = at;
@@ -305,6 +347,10 @@ void hornet__task_start(void) {
         struct hornet_task *self = hornet_running;
         self->entry(self->block);
         self->state = HORNET_TASK_DONE;
+        if (self->error != NULL) {
+            free(self->error);
+            self->error = NULL;
+        }
         for (struct hornet_task *waiter = self->waiters; waiter != NULL;) {
             struct hornet_task *next = waiter->wait_next;
             waiter->wait_next = NULL;
@@ -341,11 +387,27 @@ void *hornet_join(struct hornet_task *task) {
     return task->block;
 }
 
-// A cancel of `task`, parked: out of whatever it waits in, and ready.
+// A cancel of `task`, parked: out of whatever it waits in, and ready (but for a system call that has begun:
+// it waits for that).
 static void hornet_interrupt(struct hornet_task *task) {
-    if (task->blocked != 0) {
-        hornet__chan_interrupt(task->waiter);  // (which readies it)
-        return;
+    switch (task->blocked) {
+        case 0:
+            break;  // (a join)
+        case HORNET_BLOCKED_SENDING:
+        case HORNET_BLOCKED_RECEIVING:
+        case HORNET_BLOCKED_SELECTING:
+            hornet__chan_interrupt(task->waiter);  // (which readies it)
+            return;
+        case HORNET_BLOCKED_SLEEPING:
+            hornet__timer_remove(task->waiter);
+            hornet_ready(task);
+            return;
+        case HORNET_BLOCKED_CALLING:
+            hornet__pool_interrupt(task->waiter);
+            return;
+        default:
+            hornet__net_interrupt(task->waiter);
+            return;
     }
     struct hornet_task **link = task->waiting_for != NULL ? &task->waiting_for->waiters : NULL;
     while (link != NULL && *link != task) {
@@ -444,6 +506,7 @@ const char *hornet__running_task_where(void) {
 }
 
 void hornet__mark_tasks(void (*mark)(uintptr_t low, uintptr_t high)) {
+    hornet__mark_timers(mark);  // (a channel `after` sends on: there may be one before any task)
     if (hornet_running == NULL) {
         return;
     }

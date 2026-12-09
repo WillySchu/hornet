@@ -85,11 +85,12 @@ struct hornet_task {
         struct hornet_task *waiting_for;  // while it is parked: the task, or the group's task, it waits for
         const char *blocked_at;           // or, while `blocked` on a channel, where (`file:line:col`, or '')
     };
-    struct hornet_waiter *waiter;  // and its place in the channel's queue (a select's: its first case's)
-    int64_t live_index;       // where it is in the table of live tasks
-    int64_t group_index;      // and in its group's list
+    void *waiter;             // and what it waits as (a channel's waiter, a select's first; a timer, ...)
+    char *error;              // why its last system call failed (C memory, made at the first; NULL for main)
+    int32_t live_index;       // where it is in the table of live tasks
+    int32_t group_index;      // and in its group's list
     uint8_t state;
-    uint8_t blocked;          // what it is doing with a channel (HORNET_BLOCKED_...), or 0
+    uint8_t blocked;          // what it waits on, other than a task (HORNET_BLOCKED_...), or 0
     uint8_t cancelled;        // it is to return, at its next check (not while `shield` is above 0)
     int32_t shield;           // how many of its ways out for a cancelled task it is in (running `defer`s)
 };
@@ -108,12 +109,19 @@ void hornet__switch_to(struct hornet_task *from, struct hornet_task *to);
 // Where a task begins, on its own stack.
 void hornet__task_start(void);
 
-enum { HORNET_BLOCKED_SENDING = 1, HORNET_BLOCKED_RECEIVING, HORNET_BLOCKED_SELECTING };
+enum {
+    HORNET_BLOCKED_SENDING = 1, HORNET_BLOCKED_RECEIVING, HORNET_BLOCKED_SELECTING,  // (chan.c)
+    HORNET_BLOCKED_SLEEPING,  // (events.c)
+    HORNET_BLOCKED_READING, HORNET_BLOCKED_WRITING, HORNET_BLOCKED_ACCEPTING, HORNET_BLOCKED_CONNECTING,  // (net.c)
+    HORNET_BLOCKED_CALLING,  // a system call on a helper thread (pool.c)
+};
 // The running task (main's record, before the first spawn: the tasks start).
 struct hornet_task *hornet__running_task(void);
+// Whether there are tasks yet (the first spawn, or the first wait).
+int hornet__tasks_started(void);
 // The running task waits, `blocked` (HORNET_BLOCKED_...) at `at`, as `waiter`, until something readies
-// it (a cancel too: see hornet__chan_interrupt).
-void hornet__park(int blocked, const char *at, struct hornet_waiter *waiter);
+// it (a cancel too: see hornet_interrupt in task.c).
+void hornet__park(int blocked, const char *at, void *waiter);
 // `task` will go on, after the tasks ready before it.
 void hornet__ready(struct hornet_task *task);
 // The next of a sequence of numbers that look random: from HORNET_SCHED_SEED, if it is set, else
@@ -138,6 +146,70 @@ void hornet__yield(void);
 extern int hornet__sched_mode;
 // The timer thread, started at the first spawn when hornet__sched_mode is 0.
 void hornet__timer_start(void);
+// Set each tick of the timer (and at a seeded turn's end): the worker looks for I/O come ready.
+extern _Atomic uint8_t hornet__look_due;
+
+// ---- Waiting for the world (events.c, poll_posix.c, poll_windows.c, pool.c).
+//
+// A task waiting on a socket, a timer, or a system call on a helper thread parks; the worker, with
+// nothing ready, waits for one of those to ready something.
+
+// A deadline, in a heap of them: `fire` runs (on the worker) when hornet_monotonic_ms() reaches it.
+struct hornet_timer {
+    int64_t deadline;
+    int64_t index;  // in the heap
+    void (*fire)(struct hornet_timer *timer);
+    void *keep;  // what the collector keeps while it is pending (a channel), or NULL
+};
+void hornet__timer_add(struct hornet_timer *timer);
+void hornet__timer_remove(struct hornet_timer *timer);  // (if it is in the heap)
+// The worker, with nothing ready: wait for something to be (a socket, a timer, a job). False if nothing
+// ever will.
+int hornet__wait_for_work(void);
+// A look, not waiting: tasks that sockets, timers, or jobs ready.
+void hornet__look_for_work(void);
+void hornet__mark_timers(void (*mark)(uintptr_t low, uintptr_t high));
+int64_t hornet_monotonic_ms(void);
+
+// The poller: epoll (Linux) or kqueue (macOS); on Windows, only an event the helpers set.
+void hornet__poller_start(void);
+// Whether it has started: sockets made after that don't block, and parks instead.
+extern int hornet__poller_on;
+// Watch descriptor `fd` (for `cookie`) once, for reading and/or writing.
+void hornet__poller_arm(int fd, int64_t cookie, int reading, int writing);
+// Wait up to `timeout_ms` (-1: for ever) for what has come ready, and hand it on (hornet__net_ready).
+void hornet__poller_wait(int64_t timeout_ms);
+// From any thread: the worker's wait ends.
+void hornet__poller_wake(void);
+// The socket that `cookie` (net.c's) is came ready.
+void hornet__net_ready(int64_t cookie, int readable, int writable);
+// How many tasks wait on sockets; and a cancel of one of them (its waiter).
+int64_t hornet__net_waiting(void);
+void hornet__net_interrupt(void *waiter);
+
+// A job for a helper thread: `run` (which never touches the Hornet heap) works on `data`, on the waiting
+// task's stack. The task waits for it; with no tasks, it runs at once, on the thread itself.
+#define HORNET_ERROR_SIZE 200
+struct hornet_job {
+    void (*run)(struct hornet_job *job);
+    void *data;
+    int64_t result;
+    struct hornet_task *task;
+    struct hornet_job *next;
+    int state;  // queued, running, done, dropped (cancelled before it ran)
+    char error[HORNET_ERROR_SIZE];  // why it failed, if it did (from the helper's error text)
+};
+// Run `job`: 0 if it was dropped, its task having been cancelled before it ran.
+int hornet__pool_run(struct hornet_job *job);
+// How many jobs are queued or running; the tasks whose jobs are done readied; and a cancel of a job's task.
+int64_t hornet__pool_busy(void);
+void hornet__pool_finished(void);
+void hornet__pool_interrupt(void *job);
+// Whether this thread is a helper (whose error text is its own).
+extern _Thread_local int hornet__on_helper;
+
+// Where the running task's (or a helper's) error text goes: HORNET_ERROR_SIZE bytes.
+char *hornet__error_buffer(void);
 
 // The running task's stack: false while main is running (or before the first spawn).
 int hornet__running_stack(uintptr_t *low, uintptr_t *high);
@@ -319,5 +391,11 @@ void hornet__system_failed_with(int code);
 
 // The most recent call's own error.
 void hornet__system_failed(void);
+// errno's, from the C library (both).
+void hornet__errno_failed(void);
+// The running task's error text, copied to the heap.
+const char *hornet_system_error(void);
+// `len` bytes of C memory (malloc's) made the program's: copied to the heap, and freed (io.c).
+char *hornet_take(char *from, int64_t len);
 
 #endif

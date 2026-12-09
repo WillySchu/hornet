@@ -258,3 +258,17 @@ int64_t hornet_select(struct hornet_case *cases, int64_t count, int64_t has_else
     }
     abort();  // (only a case's being taken readies it)
 }
+
+// An `after`'s channel, when its time comes (events.c): `none` sent if there is room (and it isn't closed),
+// then it is closed.
+void hornet__chan_fire(void *channel) {
+    static const char nothing[16];
+    struct hornet_chan *chan = channel;
+    if (chan->closed) {
+        return;
+    }
+    if (chan->size <= (int64_t)sizeof nothing && (chan->receivers.first != NULL || chan->count < chan->capacity)) {
+        hornet_try_send(chan, nothing, "");
+    }
+    hornet_close(chan, "");
+}

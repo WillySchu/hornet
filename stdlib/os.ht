@@ -11,23 +11,26 @@ def []str get_args(int argc, *byte argv):
         args = append(args, from_cstring(hornet_argv_get(argv, i)))
     return args
 
-# File I/O, through the runtime: C's own functions differ between systems.
-extern int hornet_open_read(*byte path)
-extern int hornet_read_fd(int fd, *byte buf, int count)
-extern *byte hornet_read_line(*int length)
+# File I/O, through the runtime: C's own functions differ between systems. What may wait on a file is
+# blocking: with tasks, it runs on a helper thread while its task waits.
+blocking extern int hornet_open_read(*byte path)
+blocking extern int hornet_read_fd(int fd, *byte buf, int count)
+blocking extern *byte hornet_read_line(*int length)
+extern *byte hornet_take(*byte malloced, int length)
 extern int hornet_is_terminal(int fd)
-extern int hornet_close_fd(int fd)
-extern int hornet_write_fd(int fd, *byte buf, int n)
-extern int hornet_open_write(*byte path)
+blocking extern int hornet_close_fd(int fd)
+blocking extern int hornet_write_fd(int fd, *byte buf, int n)
+extern int hornet_write_stream(int fd, *byte buf, int n)
+blocking extern int hornet_open_write(*byte path)
 extern never hornet_exit(int code)
 extern *byte hornet_error_message()
 extern *byte hornet_get_env(*byte name)
 extern int hornet_process_id()
-extern *byte hornet_make_temp_dir()
-extern int hornet_make_dirs(*byte path)
-extern int hornet_path_exists(*byte path)
-extern int hornet_rename(*byte old_path, *byte new_path)
-extern int hornet_remove(*byte path)
+blocking extern int hornet_make_temp_dir(*byte path, int size)
+blocking extern int hornet_make_dirs(*byte path)
+blocking extern int hornet_path_exists(*byte path)
+blocking extern int hornet_rename(*byte old_path, *byte new_path)
+blocking extern int hornet_remove(*byte path)
 extern *byte hornet_system_error()
 intrinsic *byte _raw_ptr(str s)
 intrinsic int _raw_len(str s)
@@ -71,14 +74,18 @@ def LineResult read_line():
         if length < 0:
             return Error('read failed: ' + _os_reason())
         return none
-    return from_raw_parts(bytes, length)
+    return from_raw_parts(hornet_take(bytes, length), length)
 
 # Whether a file descriptor is a terminal: 0 is standard input, 1 standard output.
 def bool is_terminal(int fd):
     return hornet_is_terminal(fd) != 0
 
 def IntResult _write_fd(int fd, str s):
-    int n = hornet_write_fd(fd, _raw_ptr(s), _raw_len(s))
+    int n = 0
+    if fd == 1 or fd == 2:  # (at once, in order with print)
+        n = hornet_write_stream(fd, _raw_ptr(s), _raw_len(s))
+    else:
+        n = hornet_write_fd(fd, _raw_ptr(s), _raw_len(s))
     if n < 0:
         return Error('write failed: ' + _os_reason())
     return n
@@ -123,10 +130,11 @@ def str _system_reason():
 
 # A new, empty directory in the system's temporary directory: its path.
 def StrResult make_temp_dir():
-    *byte path = hornet_make_temp_dir()
-    if path == none:
+    *byte path = hornet_alloc_atomic(4096)
+    int length = hornet_make_temp_dir(path, 4096)
+    if length < 0:
         return Error('could not make a temporary directory: ' + _system_reason())
-    return from_cstring(path)
+    return from_raw_parts(path, length)
 
 # Make directory `path`, and the directories it is in, where they don't exist yet.
 def NoneResult make_dirs(str path):
