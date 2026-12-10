@@ -35,7 +35,7 @@ Without `--compare`, results are diffed against `baseline.json` if it exists. Th
 
 ## Tests
 
-`tests/test_benchmarks.py` builds each program for each end-to-end target and checks its exit code. Under `pytest --full` it also runs each binary 10 times, to catch ASLR-dependent faults. It also runs the runner and checks that its stats add up, and with valgrind present it tests `--icount`. Every `.ht` file here needs an expected exit code there. Results are exit codes, so they stay in 0–255. Under `--gc-stress`, a program that keeps much alive collects less often (`STRESS_EVERY` there), and the runner runs without it.
+`tests/test_benchmarks.py` builds each program for each end-to-end target and checks its exit code. Under `pytest --full` it also runs each binary 10 times, to catch ASLR-dependent faults. It also runs the runner and checks that its stats add up, and with valgrind present it tests `--icount`. Every `.ht` file here needs an expected exit code there. Results are exit codes, so they stay in 0–255. Under `--gc-stress`, a program that keeps much alive collects less often (`STRESS_EVERY` there), and the runner runs without it. Under `--sched-stress`, the programs run with their tasks in a random order.
 
 ## Programs
 
@@ -47,12 +47,17 @@ Without `--compare`, results are diffed against `baseline.json` if it exists. Th
 | `branchy` | `if`/`elif` chains, short-circuit `and`/`or`, Collatz loops |
 | `calling_convention_heavy` | Array, slice, and struct arguments; composite returns used directly |
 | `calls_in_loop` | Locals live across calls to a leaf function |
+| `chan_pipeline` | Values passed between tasks over buffered channels, through two stages, taken in a `select` |
 | `copy_heavy` | Whole-array, struct, and slice copies; `append`; slicing |
 | `dict_heavy` | `int`- and `str`-keyed insert, delete, lookup, and iteration |
 | `loop_accumulator` | Scalar accumulation and per-iteration zero-initialization |
 | `recursive_fibonacci` | Call-bound recursion |
 | `register_pressure` | Twelve values live across a loop body |
+| `send_copy` | A slice of 1,000 structs sent to a task 10,000 times: a deep copy of one window |
+| `send_tree` | A 1,023-node tree, with parent pointers, sent 2,000 times: a deep copy following pointers |
+| `spawn_join` | Short tasks spawned into a group a thousand at a time: spawning, starting, and waiting |
 | `string_heavy` | Repeated concatenation and string equality |
 | `struct_heavy` | Field arithmetic and struct equality |
 | `sum_type_walk` | Recursive `match` dispatch over a sum-typed tree |
+| `task_ping` | A counter passed between two tasks over unbuffered channels a million times: task switches |
 | `tokenize` | Lexer-style byte scan over a 270 KB `str` |
