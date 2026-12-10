@@ -1110,7 +1110,7 @@ panic: all tasks are blocked
 
 ## The send rule
 
-Tasks share no mutable value: what crosses into a task (a spawn's arguments, a value sent) is copied. Plain values (numbers, `bool`, enums, `str`, whose bytes are shared, and structs, arrays, and sums of them) are copied as they are; slices, dictionaries, and pointers to structs, deeply, a slice by its window, keeping what the value shares within itself (cycles included). Channels are shared. Tasks, groups, and pointers to plain values (`*int`, `*byte`) are refused. A `Conn` or `Listener` is an id (and a `Request` holds its `Conn`), so it can be sent; once one is closed, each copy's calls fail with "closed". Two tasks reading, or writing, one connection at once panic.
+Tasks share no mutable value: what crosses into a task (a spawn's arguments, a value sent) is copied. Plain values (numbers, `bool`, enums, `str`, whose bytes are shared, and structs, arrays, and sums of them) are copied as they are; slices, dictionaries, and pointers to structs, deeply, a slice by its window: what the value reaches is the receiver's own copy, a target reached twice (a pointer, a window, a dictionary) copied once, so cycles stay cycles. A pointer into the value itself points, in the copy, to a copy of its target, not into the copy, just as after `b = a` a pointer in `b` into `a` still points into `a`. Channels are shared. Tasks, groups, and pointers to plain values (`*int`, `*byte`) are refused. A `Conn` or `Listener` is an id (and a `Request` holds its `Conn`), so it can be sent; once one is closed, each copy's calls fail with "closed". Two tasks reading, or writing, one connection at once panic.
 
 ## Waiting on the system
 

@@ -11,7 +11,7 @@
     "executed_instructions": null,
     "instruction_count": 75,
     "name": "arithmetic_heavy",
-    "runtime_seconds": 0.09620179201010615
+    "runtime_seconds": 0.09670970810111612
   },
   "array_heavy": {
     "allocation": {
@@ -25,7 +25,7 @@
     "executed_instructions": null,
     "instruction_count": 299,
     "name": "array_heavy",
-    "runtime_seconds": 0.03709941590204835
+    "runtime_seconds": 0.036580416024662554
   },
   "binary_trees": {
     "allocation": {
@@ -39,7 +39,7 @@
     "executed_instructions": null,
     "instruction_count": 182,
     "name": "binary_trees",
-    "runtime_seconds": 0.07534645905252546
+    "runtime_seconds": 0.07548262493219227
   },
   "branchy": {
     "allocation": {
@@ -53,7 +53,7 @@
     "executed_instructions": null,
     "instruction_count": 141,
     "name": "branchy",
-    "runtime_seconds": 0.07434162497520447
+    "runtime_seconds": 0.0736147080315277
   },
   "calling_convention_heavy": {
     "allocation": {
@@ -67,7 +67,7 @@
     "executed_instructions": null,
     "instruction_count": 837,
     "name": "calling_convention_heavy",
-    "runtime_seconds": 0.09665533306542784
+    "runtime_seconds": 0.09443545807152987
   },
   "calls_in_loop": {
     "allocation": {
@@ -81,7 +81,7 @@
     "executed_instructions": null,
     "instruction_count": 86,
     "name": "calls_in_loop",
-    "runtime_seconds": 0.07557924999855459
+    "runtime_seconds": 0.0757368749473244
   },
   "chan_pipeline": {
     "allocation": {
@@ -95,7 +95,7 @@
     "executed_instructions": null,
     "instruction_count": 465,
     "name": "chan_pipeline",
-    "runtime_seconds": 0.05984416697174311
+    "runtime_seconds": 0.06031574995722622
   },
   "copy_heavy": {
     "allocation": {
@@ -109,7 +109,7 @@
     "executed_instructions": null,
     "instruction_count": 939,
     "name": "copy_heavy",
-    "runtime_seconds": 0.06273158302064985
+    "runtime_seconds": 0.06301716691814363
   },
   "dict_heavy": {
     "allocation": {
@@ -123,7 +123,7 @@
     "executed_instructions": null,
     "instruction_count": 824,
     "name": "dict_heavy",
-    "runtime_seconds": 0.09485224995296448
+    "runtime_seconds": 0.09512708301190287
   },
   "loop_accumulator": {
     "allocation": {
@@ -137,7 +137,7 @@
     "executed_instructions": null,
     "instruction_count": 45,
     "name": "loop_accumulator",
-    "runtime_seconds": 0.1793306249892339
+    "runtime_seconds": 0.1798935839906335
   },
   "recursive_fibonacci": {
     "allocation": {
@@ -151,7 +151,7 @@
     "executed_instructions": null,
     "instruction_count": 42,
     "name": "recursive_fibonacci",
-    "runtime_seconds": 0.024517040932551026
+    "runtime_seconds": 0.024559541954658926
   },
   "register_pressure": {
     "allocation": {
@@ -165,7 +165,7 @@
     "executed_instructions": null,
     "instruction_count": 121,
     "name": "register_pressure",
-    "runtime_seconds": 0.06332541699521244
+    "runtime_seconds": 0.06384487508330494
   },
   "send_copy": {
     "allocation": {
@@ -179,7 +179,21 @@
     "executed_instructions": null,
     "instruction_count": 285,
     "name": "send_copy",
-    "runtime_seconds": 0.016662125010043383
+    "runtime_seconds": 0.016500291996635497
+  },
+  "send_tree": {
+    "allocation": {
+      "address_taken_excluded": 0,
+      "allocated": 79,
+      "eligible": 79,
+      "live_across_call": 19,
+      "spilled": 0,
+      "total_temps": 79
+    },
+    "executed_instructions": null,
+    "instruction_count": 414,
+    "name": "send_tree",
+    "runtime_seconds": 0.4479865418979898
   },
   "spawn_join": {
     "allocation": {
@@ -193,7 +207,7 @@
     "executed_instructions": null,
     "instruction_count": 137,
     "name": "spawn_join",
-    "runtime_seconds": 0.19883720797952265
+    "runtime_seconds": 0.1959388341056183
   },
   "string_heavy": {
     "allocation": {
@@ -207,7 +221,7 @@
     "executed_instructions": null,
     "instruction_count": 121,
     "name": "string_heavy",
-    "runtime_seconds": 0.006404166924767196
+    "runtime_seconds": 0.006349749979563057
   },
   "struct_heavy": {
     "allocation": {
@@ -221,7 +235,7 @@
     "executed_instructions": null,
     "instruction_count": 167,
     "name": "struct_heavy",
-    "runtime_seconds": 0.014284166041761637
+    "runtime_seconds": 0.014184708008542657
   },
   "sum_type_walk": {
     "allocation": {
@@ -235,7 +249,7 @@
     "executed_instructions": null,
     "instruction_count": 636,
     "name": "sum_type_walk",
-    "runtime_seconds": 0.061962999985553324
+    "runtime_seconds": 0.06190604099538177
   },
   "task_ping": {
     "allocation": {
@@ -249,7 +263,7 @@
     "executed_instructions": null,
     "instruction_count": 190,
     "name": "task_ping",
-    "runtime_seconds": 0.03775300004053861
+    "runtime_seconds": 0.0381007909309119
   },
   "tokenize": {
     "allocation": {
@@ -263,6 +277,6 @@
     "executed_instructions": null,
     "instruction_count": 306,
     "name": "tokenize",
-    "runtime_seconds": 0.06693937489762902
+    "runtime_seconds": 0.0669681669678539
   }
 }

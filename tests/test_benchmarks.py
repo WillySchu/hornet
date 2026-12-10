@@ -48,6 +48,7 @@ EXPECTED_EXIT_CODES = {
     'chan_pipeline': 96,  # a million values through buffered and unbuffered channels, and selects
     'task_ping': 64,  # a counter passed between two tasks a million times: a switch each pass
     'send_copy': 248,  # a slice of 1,000 structs sent 10,000 times, each a copy
+    'send_tree': 40,  # a tree of 1,023 nodes, with parent pointers, sent 2,000 times: a copy following pointers
 }
 
 # How many times each benchmark's compiled binary is run. A register wrongly shared between two
@@ -57,8 +58,8 @@ RERUNS = 10 if TIER == 'full' else 1
 
 # Under --gc-stress, how often a benchmark that keeps much alive collects instead: each collection
 # looks through all of it, and before every one of binary_trees' millions of allocations would take hours
-# (spawn_join's: a thousand tasks, and their stacks).
-STRESS_EVERY = {'binary_trees': '50000', 'spawn_join': '1000'}
+# (spawn_join's: a thousand tasks, and their stacks; send_tree's: two million copied nodes).
+STRESS_EVERY = {'binary_trees': '50000', 'spawn_join': '1000', 'send_tree': '1000'}
 
 
 @GCC_SKIP

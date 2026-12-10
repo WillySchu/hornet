@@ -1,0 +1,39 @@
+# A tree of 1,023 nodes, each pointing to its parent too, sent to another task 2,000 times: each time copied
+# by following its pointers, a target reached twice copied once, for the receiver to have as its own.
+type Node struct:
+    int value
+    *Node left
+    *Node right
+    *Node parent
+
+def *Node build(int depth, int value, *Node parent):
+    *Node node = &Node(value, none, none, parent)
+    if depth > 1:
+        node.left = build(depth - 1, value * 2 % 1000, node)
+        node.right = build(depth - 1, (value * 2 + 1) % 1000, node)
+    return node
+
+# The values' sum, plus 1 for each child whose parent is the node it was reached from.
+def int walk(*Node node):
+    int sum = node.value
+    if node.left != none:
+        sum += walk(node.left) + walk(node.right)
+        if node.left.parent == node and node.right.parent == node:
+            sum += 2
+    return sum
+
+def int total(chan[*Node] trees):
+    int sum = 0
+    for tree in trees:
+        sum += walk(tree)
+    return sum
+
+def int main():
+    *Node root = build(10, 1, none)
+    chan[*Node] trees = chan[*Node](4)
+    task[int] t = spawn total(trees)
+    for int i = 0; i < 2000; i += 1:
+        root.value = i
+        send(trees, root)
+    close(trees)
+    return wait(t) % 256
