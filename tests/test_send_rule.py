@@ -1,8 +1,8 @@
 """The send rule: no two tasks share an object they can change. What crosses into a task (a spawn's
 arguments, a sent value) is copied: plain values bit for bit, and each slice (its window), dict, and pointer's
-target in a value copied too (deep), once each, so what is shared within the value stays shared, and a
-cycle stays a cycle. A str's bytes and a channel are carried over. A task or group, and a pointer to a
-plain value, can't cross."""
+target in a value copied too (deep), once each, so what is shared within the value stays shared, what overlaps
+overlaps as it did, and a cycle stays a cycle. A str's bytes and a channel are carried over. A task or group,
+and a pointer to a plain value, can't cross."""
 
 import pytest
 
@@ -120,7 +120,7 @@ def test_what_was_shared_within_a_value_stays_shared():
         "    []int part\n"
         "def str check(Pair p, *Node ring, dict[str]int d):\n"
         "    p.one[0] = 9\n"                         # the same slice twice: one copy, twice
-        "    p.part[0] = 8\n"                        # an overlapping window: a copy of its own
+        "    p.part[0] = 8\n"                        # an overlapping window: part of that copy
         "    int seen = 0\n"
         "    *Node at = ring\n"
         "    for int i = 0; i < 6; i += 1:\n"
@@ -146,8 +146,70 @@ def test_what_was_shared_within_a_value_stays_shared():
         "    print(xs)\n"
         "    print(keys(d))\n"                     # (in the same order as the copy's)
         "    return 0\n",
-        _lines("Pair(one: []int[9, 2, 3], other: []int[9, 2, 3], part: []int[8, 3]) 132132 true []str['m', 'z', 'q']",
+        _lines("Pair(one: []int[9, 8, 3], other: []int[9, 8, 3], part: []int[8, 3]) 132132 true []str['m', 'z', 'q']",
                "[]int[1, 2, 3]", "[]str['m', 'z', 'q']"))
+
+
+OVERLAPS = (
+    "type Inner struct:\n"
+    "    int n\n"
+    "type Outer struct:\n"
+    "    Inner inner\n"
+    "    int m\n"
+    "type View struct:\n"
+    "    []Inner all\n"
+    "    *Inner second\n"          # into `all`
+    "    []Inner tail\n"           # `all[1:]`
+    "    *Outer outer\n"
+    "    *Inner inside\n"          # `&outer.inner`
+    "    Inner own\n"
+    "    *Inner at_own\n"          # into the value itself, where it was: a copy of that, not this `own`
+    "def str change(View v):\n"
+    "    v.second.n = 20\n"
+    "    v.tail[1].n = 30\n"
+    "    v.inside.n = 40\n"
+    "    v.at_own.n = 50\n"
+    "    return format('{} {} {} {}', v.all, v.outer.inner.n, v.own.n, v.at_own.n)\n"
+    "def View made():\n"
+    "    []Inner all = []Inner[Inner(1), Inner(2), Inner(3)]\n"
+    "    *Outer outer = &Outer(Inner(4), 5)\n"
+    "    View v = View(all, &all[1], all[1:], outer, &outer.inner, Inner(6), none)\n"
+    "    v.at_own = &v.own\n"
+    "    return v\n"
+)
+EXPECTED_OVERLAPS = "[]Inner[Inner(n: 1), Inner(n: 20), Inner(n: 30)] 40 6 50"
+
+
+@GCC_SKIP
+@pytest.mark.parametrize("stress", [False, True])
+def test_what_overlaps_overlaps_in_the_copy(stress, monkeypatch):
+    # Called, then spawned, then sent: each the same, but for what the call changes of the caller's.
+    if stress:
+        monkeypatch.setenv('HORNET_GC_STRESS', '1')
+        monkeypatch.setenv('HORNET_GC_POISON', '1')
+    assert_program_stdout(
+        OVERLAPS +
+        "def take(chan[View] c, chan[str] out):\n"
+        "    for v in c:\n"
+        "        send(out, change(v))\n"
+        "def int main():\n"
+        "    View v = made()\n"
+        "    print(change(v))\n"
+        "    print(v.all)\n"
+        "    View w = made()\n"
+        "    task[str] t = spawn change(w)\n"
+        "    print(wait(t))\n"
+        "    print(w.all)\n"
+        "    chan[View] c = chan[View](1)\n"
+        "    chan[str] out = chan[str](1)\n"
+        "    spawn take(c, out)\n"
+        "    send(c, w)\n"
+        "    if recv(out) is str as got:\n"
+        "        print(got)\n"
+        "    close(c)\n"
+        "    return 0\n",
+        _lines(EXPECTED_OVERLAPS, "[]Inner[Inner(n: 1), Inner(n: 20), Inner(n: 30)]",
+               EXPECTED_OVERLAPS, "[]Inner[Inner(n: 1), Inner(n: 2), Inner(n: 3)]", EXPECTED_OVERLAPS))
 
 
 @GCC_SKIP

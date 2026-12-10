@@ -783,7 +783,7 @@ static void test_deep_copy_follows_a_long_ring_without_recursing(void) {
 }
 
 static void test_deep_copy_keeps_a_slice_shared_within_the_value_and_copies_its_window(void) {
-    // struct Two: []int a; []int b; []int part -- a and b the same slice, part a window of it.
+    // struct Two: []int a; []int b; []int part -- a and b the same slice, part a window overlapping it.
     uint64_t int_desc[] = {HORNET_TYPEDESC_INT};
     uint64_t slice_desc[] = {HORNET_TYPEDESC_SLICE | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"[]int",
                              (uint64_t)int_desc, 8};
@@ -797,8 +797,49 @@ static void test_deep_copy_keeps_a_slice_shared_within_the_value_and_copies_its_
     struct hornet_slice two[3] = {{backing, 4, 8}, {backing, 4, 8}, {backing + 1, 2, 7}};
     hornet_deep_copy(two, (const unsigned char *)two_desc);
     CHECK(two[0].ptr == two[1].ptr && two[0].ptr != backing && two[0].len == 4 && two[0].cap == 4);
-    CHECK(two[2].ptr != two[0].ptr && two[2].ptr != backing + 1 && two[2].len == 2 && two[2].cap == 2);
+    CHECK(two[2].ptr == (int64_t *)two[0].ptr + 1 && two[2].len == 2 && two[2].cap == 2);
     CHECK(((int64_t *)two[0].ptr)[3] == 3 && ((int64_t *)two[2].ptr)[0] == 1 && ((int64_t *)two[2].ptr)[1] == 2);
+}
+
+static void test_deep_copy_puts_a_pointer_into_a_window_into_the_window_s_copy(void) {
+    // struct Cell: int v; *Cell other. struct Both: []Cell cells; *Cell second; and Back: the same, the other
+    // way round -- so the walk reaches the pointer's target first in one, the window first in the other.
+    uint64_t int_desc[] = {HORNET_TYPEDESC_INT};
+    static uint64_t cell_desc[9], pointer_desc[3];
+    uint64_t cell_words[] = {HORNET_TYPEDESC_STRUCT | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"Cell", 2,
+                             (uint64_t)"v", (uint64_t)int_desc, 0, (uint64_t)"other", (uint64_t)pointer_desc, 8};
+    memcpy(cell_desc, cell_words, sizeof cell_words);
+    pointer_desc[0] = HORNET_TYPEDESC_POINTER | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS;
+    pointer_desc[1] = (uint64_t)cell_desc;
+    pointer_desc[2] = 16;
+    uint64_t slice_desc[] = {HORNET_TYPEDESC_SLICE | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"[]Cell",
+                             (uint64_t)cell_desc, 16};
+    uint64_t both_desc[] = {HORNET_TYPEDESC_STRUCT | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"Both", 2,
+                            (uint64_t)"cells", (uint64_t)slice_desc, 0, (uint64_t)"second", (uint64_t)pointer_desc, 24};
+    uint64_t back_desc[] = {HORNET_TYPEDESC_STRUCT | HORNET_TYPEDESC_DEEP | HORNET_TYPEDESC_HOLDS, (uint64_t)"Back", 2,
+                            (uint64_t)"second", (uint64_t)pointer_desc, 0, (uint64_t)"cells", (uint64_t)slice_desc, 8};
+    struct cell {
+        int64_t v;
+        struct cell *other;
+    };
+    for (int back = 0; back < 2; back++) {
+        struct cell *cells = hornet__heap_alloc(3 * sizeof *cells, 1, 1);
+        for (int64_t i = 0; i < 3; i++) {
+            cells[i] = (struct cell){i, &cells[(i + 1) % 3]};  // (each pointing to the next, into the window)
+        }
+        int64_t value[4];
+        struct hornet_slice window = {cells, 3, 3};
+        struct cell *second = &cells[1];
+        memcpy((char *)value + (back ? 8 : 0), &window, sizeof window);
+        memcpy((char *)value + (back ? 0 : 24), &second, sizeof second);
+        hornet_deep_copy(value, (const unsigned char *)(back ? back_desc : both_desc));
+        memcpy(&window, (char *)value + (back ? 8 : 0), sizeof window);
+        memcpy(&second, (char *)value + (back ? 0 : 24), sizeof second);
+        struct cell *copied = window.ptr;
+        CHECK(copied != cells && second == &copied[1]);
+        CHECK(copied[0].other == &copied[1] && copied[1].other == &copied[2] && copied[2].other == &copied[0]);
+        CHECK(copied[2].v == 2 && cells[1].other == &cells[2]);
+    }
 }
 
 // Under the address sanitizer, locals stay on the stack, where the collector looks for them (it would
@@ -851,6 +892,7 @@ int main(void) {
     test_hornet_print_end_to_end();
     test_deep_copy_follows_a_long_ring_without_recursing();
     test_deep_copy_keeps_a_slice_shared_within_the_value_and_copies_its_window();
+    test_deep_copy_puts_a_pointer_into_a_window_into_the_window_s_copy();
 
     if (g_failures == 0) {
         printf("all tests passed\n");
